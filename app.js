@@ -35,7 +35,7 @@ let AppParams = {
   defaultTankSize: 100,
   defaultDailyAcres: 200,
   appName: 'Blue Raven Ag',
-  version: '4.8.1',
+  version: '4.8.2',
   currentSeason: '2027',
   defaultMarkupPct: 15,
   productCategories: ['Herbicide','Fungicide','Insecticide','Adjuvant','Fertilizer','Other'],
@@ -103,6 +103,52 @@ function showInstallHint() {
   document.body.appendChild(el);
 }
 
+// Start-screen card shown when this device has no key (or a wrong one)
+function showKeyPrompt(reason) {
+  if (document.getElementById('keyPrompt')) return;
+  const el = document.createElement('div');
+  el.id = 'keyPrompt';
+  el.style.cssText = 'position:fixed;inset:0;z-index:2500;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px';
+  el.innerHTML = `
+    <div style="background:var(--bg-card,#fff);color:var(--text,#111);border-radius:12px;padding:20px;max-width:380px;width:100%;box-shadow:0 10px 40px rgba(0,0,0,.35)">
+      <div style="font-weight:700;font-size:1.05rem;margin-bottom:0.4rem">Enter the app key</div>
+      <div style="font-size:0.85rem;color:var(--text-sub,#555);margin-bottom:0.9rem">${reason ? reason + ' ' : ''}Copy the key, then tap <strong>Paste key</strong>. You only need to do this once on this device.</div>
+      <button class="btn-primary" style="width:100%;padding:0.8rem;font-size:1rem" onclick="pasteKeyFromClipboard()">📋 Paste key</button>
+      <div style="font-size:0.75rem;color:var(--text-sub,#555);margin:0.8rem 0 0.3rem">Or type it:</div>
+      <input class="form-input" id="keyPromptInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="br-…" style="width:100%">
+      <div style="display:flex;gap:0.5rem;justify-content:flex-end;margin-top:0.8rem">
+        <button class="btn-ghost" onclick="document.getElementById('keyPrompt').remove()">Later</button>
+        <button class="btn-primary" onclick="saveKeyFromPrompt(document.getElementById('keyPromptInput').value)">Save</button>
+      </div>
+    </div>`;
+  document.body.appendChild(el);
+}
+
+async function pasteKeyFromClipboard() {
+  try {
+    const t = await navigator.clipboard.readText();
+    if (!t || !t.trim()) { showToast('Clipboard is empty — copy the key first', 'error'); return; }
+    saveKeyFromPrompt(t);
+  } catch (e) {
+    const inp = document.getElementById('keyPromptInput');
+    if (inp) inp.focus();
+    showToast('Paste into the box below, then tap Save', 'error');
+  }
+}
+
+function saveKeyFromPrompt(raw) {
+  let key = String(raw || '').trim();
+  const m = key.match(/[#&]key=([^&\s]+)/);          // accept a pasted setup link too
+  if (m) key = decodeURIComponent(m[1]);
+  key = key.replace(/^["'`]+|["'`]+$/g, '');          // strip stray quotes
+  if (!key) { showToast('Enter the key first', 'error'); return; }
+  AppSettings.apiKey = key;
+  saveSettings();
+  document.getElementById('keyPrompt')?.remove();
+  showToast('App key saved — syncing…', 'success');
+  syncData();
+}
+
 let _qrLibPromise = null;
 function loadQrLib() {
   if (window.qrcode) return Promise.resolve();
@@ -146,7 +192,7 @@ async function showPhoneSetupQR() {
 }
 function checkAuthError(msg) {
   if (/unauthori[sz]ed/i.test(msg || '')) {
-    showToast('App key missing or wrong — scan the setup code from Settings on a working device, or enter it in Settings', 'error');
+    showKeyPrompt(AppSettings.apiKey ? 'The saved app key was not accepted.' : '');
     return true;
   }
   return false;
@@ -214,6 +260,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   await loadParams();   // load params.json before anything renders
   loadFromLocalStorage();
   applyKeyFromLink();   // phone setup: #key=... from the setup QR
+  if (!AppSettings.apiKey) showKeyPrompt();
   loadPersistedGDU();   // restore cached GDU results for schedule cards
   syncData();
 });
