@@ -627,8 +627,20 @@
       </div>
       <div class="form-row">
         <div class="form-group"><label class="form-label">Unit *</label><select class="form-input" id="pUnit"><option>fl oz</option><option>oz</option><option>lb</option><option>gallon</option><option>pint</option><option>quart</option><option>ml</option></select></div>
-        <div class="form-group"><label class="form-label">Cost Per Unit ($)</label><input class="form-input" type="number" step="0.001" id="pCostPerUnit" placeholder="0.00"></div>
+        <div class="form-group"><label class="form-label">Category</label><select class="form-input" id="pCategory"></select></div>
       </div>
+    </div>
+    <div class="form-section">
+      <div class="form-section-title">Pricing</div>
+      <div class="form-row">
+        <div class="form-group"><label class="form-label">Supplier Cost / Unit ($)</label><input class="form-input" type="number" step="0.0001" id="pBaseCost" placeholder="0.0000" oninput="updateProductPricePreview()"></div>
+        <div class="form-group"><label class="form-label">Markup (%)</label><input class="form-input" type="number" step="0.1" id="pMarkup" placeholder="default" oninput="updateProductPricePreview()"></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label class="form-label">Customer Price / Unit ($)</label><input class="form-input" type="number" step="0.0001" id="pCostPerUnit" placeholder="0.00"><div id="pPriceHint" style="font-size:0.72rem;color:var(--text-sub);margin-top:0.2rem"></div></div>
+        <div class="form-group"><label class="form-label">Package Size (gal or lb)</label><input class="form-input" type="number" step="0.01" id="pPackageSize" placeholder="e.g. 2.5"></div>
+      </div>
+      <div class="form-group"><label class="form-label">Status</label><select class="form-input" id="pActive"><option value="Yes">Active</option><option value="No">Inactive</option></select></div>
     </div>
     <div class="form-section">
       <div class="form-section-title">Label Requirements</div>
@@ -642,7 +654,7 @@
   <div class="modal-footer">
     <button class="btn-danger-ghost" id="btnDeleteProduct" onclick="deleteProduct()" style="display:none;margin-right:auto">Delete</button>
     <button class="btn-ghost" onclick="closeModal()">Cancel</button>
-    <button class="btn-primary" onclick="saveProduct()">Save Product</button>
+    <button class="btn-primary" id="btnSaveProduct" onclick="saveProduct()">Save Product</button>
   </div>
 </div>
 
@@ -658,8 +670,13 @@
       </div>
       <div class="form-row">
         <div class="form-group"><label class="form-label">Status</label><select class="form-input" id="mActive"><option value="Yes">Active</option><option value="No">Inactive</option></select></div>
-        <div class="form-group"><label class="form-label">Spray Rate (gal/ac)</label><input class="form-input" type="number" step="0.1" id="mSprayRate" value="15" placeholder="15"></div>
+        <div class="form-group"><label class="form-label">Spray Rate (gal/ac)</label><input class="form-input" type="number" step="0.1" id="mSprayRate" value="2" placeholder="2"></div>
       </div>
+      <div class="form-row">
+        <div class="form-group"><label class="form-label">Season</label><input class="form-input" type="text" id="mSeason" placeholder="e.g. 2027"></div>
+        <div class="form-group"><label class="form-label">Program</label><input class="form-input" type="text" id="mProgram" list="mProgramList" placeholder="e.g. Corn Fung"><datalist id="mProgramList"></datalist></div>
+      </div>
+      <div class="form-group"><label class="form-label" style="display:flex;align-items:center;gap:0.5rem;cursor:pointer"><input type="checkbox" id="mFavorite"> ★ Favorite (shows first in template lists)</label></div>
       <div class="form-group"><label class="form-label">Description</label><textarea class="form-input" id="mDescription" rows="2" placeholder="When to use this mix, timing notes..."></textarea></div>
     </div>
     <div class="form-section">

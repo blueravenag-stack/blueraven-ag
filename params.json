@@ -24,5 +24,15 @@
   "defaultTankSize": 200,
   "defaultDailyAcres": 500,
   "appName": "Blue Raven Ag",
-  "version": "4.7"
+  "version": "4.8",
+  "currentSeason": "2027",
+  "defaultMarkupPct": 15,
+  "productCategories": [
+    "Herbicide",
+    "Fungicide",
+    "Insecticide",
+    "Adjuvant",
+    "Fertilizer",
+    "Other"
+  ]
 }

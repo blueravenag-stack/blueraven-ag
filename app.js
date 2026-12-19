@@ -35,7 +35,10 @@ let AppParams = {
   defaultTankSize: 100,
   defaultDailyAcres: 200,
   appName: 'Blue Raven Ag',
-  version: '4.3'
+  version: '4.8',
+  currentSeason: '2027',
+  defaultMarkupPct: 15,
+  productCategories: ['Herbicide','Fungicide','Insecticide','Adjuvant','Fertilizer','Other'],
 };
 
 async function loadParams() {
@@ -62,7 +65,17 @@ let AppSettings = {
   homeBaseLabel:    '',
   pilotTargets:     {},     // { PilotID: acresPerDay }
   defaultDailyAcres: 200,   // fallback if pilot has no target set
+  apiKey:           '',     // shared key sent with every backend call (set in Settings)
 };
+
+function apiKey() { return encodeURIComponent(AppSettings.apiKey || ''); }
+function checkAuthError(msg) {
+  if (/unauthori[sz]ed/i.test(msg || '')) {
+    showToast('App key missing or wrong — enter it in Settings', 'error');
+    return true;
+  }
+  return false;
+}
 
 function loadSettings() {
   try {
@@ -185,7 +198,7 @@ async function syncData() {
   }
 
   try {
-    const res = await fetch(`${GAS_URL}?action=read`);
+    const res = await fetch(`${GAS_URL}?action=read&key=${apiKey()}`);
     const data = await res.json();
     if (data.error) throw new Error(data.error);
 
@@ -212,7 +225,7 @@ async function syncData() {
   } catch(e) {
     status.className = 'sync-status err';
     status.textContent = 'Sync failed';
-    showToast('Sync failed: ' + e.message, 'error');
+    if (!checkAuthError(e.message)) showToast('Sync failed: ' + e.message, 'error');
   }
 
   btn.classList.remove('syncing');
@@ -236,11 +249,11 @@ function parseSheet(rows, expectedHeaders) {
 
 // Header definitions match sheet columns exactly
 function orderHeaders()       { return ['OrderID','OrderDate','CustomerID','CustomerName','CropType','PlantingDate','RelativeMaturity','ScheduledDate','CompletedDate','PilotID','PilotName','Status','PricingType','RatePerAcre','TotalAcres','BillableAcres','EstimatedTotal','ChemicalCost','TemplateUsed','Invoiced','DJI_FlightFile','Attachments','Notes']; }
-function customerHeaders()    { return ['CustomerID','Name','Phone','Email','Address','City','State','Zip','Notes']; }
+function customerHeaders()    { return ['CustomerID','Name','Phone','Email','Address','City','State','Zip','Notes','MapCenterLat','MapCenterLng']; }
 function pilotHeaders()       { return ['PilotID','Name','Phone','Email','FAA_Part107_Num','Active','HomeBaseLat','HomeBaseLng','HomeBaseLabel']; }
-function productHeaders()     { return ['ProductID','ProductName','Manufacturer','Unit','CostPerUnit','REI_Hours','PHI_Days','Notes']; }
-function templateHeaders()    { return ['TemplateID','TemplateName','CropType','SprayRate','Description','Active']; }
-function templateProdHeaders(){ return ['LineID','TemplateID','ProductID','ProductName','RatePerAcre','Unit','SuppliedBy','Notes']; }
+function productHeaders()     { return ['ProductID','ProductName','Manufacturer','Unit','CostPerUnit','REI_Hours','PHI_Days','Notes','Category','Formulation','BaseCostPerUnit','MarkupPct','PriceBasis','PackageSize','PackageUnit','Season','Active']; }
+function templateHeaders()    { return ['TemplateID','TemplateName','CropType','SprayRate','Description','Active','Season','Program','OptionNumber','ServiceType','Favorite','SupplierQuotedPerAcre']; }
+function templateProdHeaders(){ return ['LineID','TemplateID','ProductID','ProductName','RatePerAcre','Unit','SuppliedBy','Notes','RateBasis']; }
 function orderProdHeaders()   { return ['LineID','OrderID','ProductID','ProductName','RatePerAcre','Unit','SuppliedBy','CostPerUnit','Acres','TotalUnitsNeeded','TotalProductCost']; }
 function fieldHeaders()       { return ['FieldID','CustomerID','CustomerName','FieldName','Acres','CentroidLat','CentroidLng','PolygonKML','CLU_TractID','CLU_FarmNum','Active','Notes']; }
 function orderFieldHeaders()  { return ['LineID','OrderID','FieldID','FieldName','CustomerID','Acres','Notes']; }
@@ -771,13 +784,15 @@ function renderProducts() {
   // Products table — rows are clickable to edit
   document.getElementById('productsList').innerHTML = DB.products.length ?
     `<table class="product-table">
-      <thead><tr><th>Product</th><th>Manufacturer</th><th>Unit</th><th>Cost/Unit</th><th>REI (hrs)</th><th>PHI (days)</th><th>Notes</th></tr></thead>
-      <tbody>${DB.products.map(p => `
-        <tr onclick="editProduct('${p.ProductID}')" style="cursor:pointer" title="Click to edit">
-          <td><strong>${p.ProductName}</strong></td>
-          <td>${p.Manufacturer}</td>
+      <thead><tr><th>Product</th><th>Category</th><th>Unit</th><th>Base/Unit</th><th>Markup</th><th>Price/Unit</th><th>REI (hrs)</th><th>PHI (days)</th><th>Notes</th></tr></thead>
+      <tbody>${[...DB.products].sort((a,b) => (a.Category||'zz').localeCompare(b.Category||'zz') || (a.ProductName||'').localeCompare(b.ProductName||'')).map(p => `
+        <tr onclick="editProduct('${p.ProductID}')" style="cursor:pointer${p.Active === 'No' ? ';opacity:0.5' : ''}" title="Click to edit">
+          <td><strong>${p.ProductName}</strong>${p.Manufacturer ? `<div style="font-size:0.72rem;color:var(--text-sub)">${p.Manufacturer}</div>` : ''}</td>
+          <td>${p.Category || ''}</td>
           <td class="mono">${p.Unit}</td>
-          <td class="mono">$${parseFloat(p.CostPerUnit||0).toFixed(2)}</td>
+          <td class="mono">${p.BaseCostPerUnit !== '' && p.BaseCostPerUnit !== undefined ? '$' + parseFloat(p.BaseCostPerUnit||0).toFixed(3) : ''}</td>
+          <td class="mono">${p.MarkupPct !== '' && p.MarkupPct !== undefined ? p.MarkupPct + '%' : ''}</td>
+          <td class="mono">$${parseFloat(p.CostPerUnit||0).toFixed(3)}</td>
           <td class="mono">${p.REI_Hours}</td>
           <td class="mono">${p.PHI_Days}</td>
           <td style="color:var(--text-sub)">${p.Notes}</td>
@@ -790,19 +805,20 @@ function renderProducts() {
   document.getElementById('mixesList').innerHTML = DB.templates.length ?
     DB.templates.map(t => {
       const prods = DB.templateProds.filter(p => p.TemplateID === t.TemplateID);
+      const cpa   = templateCostPerAcre(t.TemplateID);
       return `<div class="mix-card">
         <div class="mix-header" onclick="editMix('${t.TemplateID}')">
           <div>
             <div class="mix-name">${t.TemplateName}</div>
-            <div class="mix-crop">${t.CropType} · ${prods.length} chemical${prods.length !== 1 ? 's' : ''} · tap to edit</div>
+            <div class="mix-crop">${t.Favorite === 'Yes' ? '★ ' : ''}${[t.Season, t.Program].filter(Boolean).join(' · ')}${t.Season || t.Program ? ' · ' : ''}${t.CropType} · ${t.SprayRate || AppSettings.defaultSprayRate} gal/ac · ${prods.length} product${prods.length !== 1 ? 's' : ''} · $${cpa.sell.toFixed(2)}/ac chem · tap to edit</div>
           </div>
           <span class="badge ${t.Active === 'Yes' ? 'badge-completed' : 'badge-open'}">${t.Active === 'Yes' ? 'Active' : 'Inactive'}</span>
         </div>
         <div class="mix-body">
           <table class="chem-table">
-            <thead><tr><th>Product</th><th>Rate/Acre</th><th>Unit</th><th>Supplied By</th></tr></thead>
+            <thead><tr><th>Product</th><th>Rate</th><th>Unit</th><th>Supplied By</th></tr></thead>
             <tbody>${prods.map(p => `
-              <tr><td>${p.ProductName}</td><td>${p.RatePerAcre}</td><td>${p.Unit}</td><td>${p.SuppliedBy}</td></tr>
+              <tr><td>${p.ProductName}</td><td>${p.RatePerAcre}${isPer100(p) ? ' /100 gal' : ''}</td><td>${p.Unit}</td><td>${p.SuppliedBy}</td></tr>
             `).join('')}</tbody>
           </table>
           ${t.Description ? `<p style="color:var(--text-sub);font-size:0.8rem;margin-top:0.75rem">${t.Description}</p>` : ''}
@@ -816,10 +832,13 @@ function renderProducts() {
 function showNewProductModal() {
   document.getElementById('editProductId').value = '';
   document.getElementById('productModalTitle').textContent = 'New Product';
-  ['pName','pManufacturer','pCostPerUnit','pREI','pPHI','pNotes'].forEach(id => {
-    document.getElementById(id).value = '';
+  ['pName','pManufacturer','pCostPerUnit','pREI','pPHI','pNotes','pBaseCost','pMarkup','pPackageSize'].forEach(id => {
+    const el = document.getElementById(id); if (el) el.value = '';
   });
   document.getElementById('pUnit').value = 'fl oz';
+  fillProductCategoryOptions('');
+  const pa = document.getElementById('pActive'); if (pa) pa.value = 'Yes';
+  updateProductPricePreview();
   document.getElementById('btnDeleteProduct').style.display = 'none';
   openModal('productModal');
 }
@@ -836,6 +855,12 @@ function editProduct(productId) {
   document.getElementById('pREI').value             = p.REI_Hours;
   document.getElementById('pPHI').value             = p.PHI_Days;
   document.getElementById('pNotes').value           = p.Notes;
+  fillProductCategoryOptions(p.Category || '');
+  document.getElementById('pBaseCost').value        = p.BaseCostPerUnit || '';
+  document.getElementById('pMarkup').value          = p.MarkupPct || '';
+  document.getElementById('pPackageSize').value     = p.PackageSize || '';
+  document.getElementById('pActive').value          = p.Active === 'No' ? 'No' : 'Yes';
+  updateProductPricePreview();
   document.getElementById('btnDeleteProduct').style.display = '';
   openModal('productModal');
 }
@@ -845,29 +870,73 @@ async function saveProduct() {
   if (!name) { showToast('Product name is required', 'error'); return; }
 
   const editId = document.getElementById('editProductId').value;
+  const prev   = editId ? (DB.products.find(p => p.ProductID === editId) || {}) : {};
+  const baseIn = document.getElementById('pBaseCost').value.trim();
+  const mkIn   = document.getElementById('pMarkup').value.trim();
+  const sell   = baseIn !== '' ? sellFromBase(baseIn, mkIn) : parseFloat(document.getElementById('pCostPerUnit').value || 0);
   const product = {
+    ...prev,
     ProductID:    editId || nextId('PROD', DB.products.map(p => p.ProductID)),
     ProductName:  name,
     Manufacturer: document.getElementById('pManufacturer').value.trim(),
     Unit:         document.getElementById('pUnit').value,
-    CostPerUnit:  parseFloat(document.getElementById('pCostPerUnit').value || 0),
-    REI_Hours:    parseInt(document.getElementById('pREI').value || 0),
-    PHI_Days:     parseInt(document.getElementById('pPHI').value || 0),
+    CostPerUnit:  sell,
+    REI_Hours:    document.getElementById('pREI').value.trim(),
+    PHI_Days:     document.getElementById('pPHI').value.trim(),
     Notes:        document.getElementById('pNotes').value.trim(),
+    Category:     document.getElementById('pCategory').value,
+    BaseCostPerUnit: baseIn,
+    MarkupPct:    mkIn,
+    PackageSize:  document.getElementById('pPackageSize').value.trim(),
+    PackageUnit:  document.getElementById('pPackageSize').value.trim() ? 'gal' : (prev.PackageUnit || ''),
+    Season:       prev.Season || String(AppParams.currentSeason || ''),
+    Active:       document.getElementById('pActive').value,
   };
 
+  // Write first, then reflect in the UI
+  const btn = document.getElementById('btnSaveProduct');
+  if (btn) { btn.disabled = true; btn.dataset.t = btn.textContent; btn.textContent = 'Saving…'; }
+  try {
+    await writeRow('products', product);
+  } catch (e) {
+    showToast('Save failed — check connection and try again', 'error');
+    if (btn) { btn.disabled = false; btn.textContent = btn.dataset.t || 'Save'; }
+    return;
+  }
+  if (btn) { btn.disabled = false; btn.textContent = btn.dataset.t || 'Save'; }
   if (editId) {
     const idx = DB.products.findIndex(p => p.ProductID === editId);
     if (idx > -1) DB.products[idx] = product;
   } else {
     DB.products.push(product);
   }
-
   saveToLocalStorage();
   closeModal();
   showToast(editId ? 'Product updated' : 'Product added', 'success');
-  await writeRow('products', product);
   renderProducts();
+}
+
+function fillProductCategoryOptions(selected) {
+  const sel = document.getElementById('pCategory');
+  if (!sel) return;
+  sel.innerHTML = ['', ...(AppParams.productCategories || [])].map(c =>
+    `<option value="${c}" ${c === selected ? 'selected' : ''}>${c || '—'}</option>`).join('');
+}
+
+function updateProductPricePreview() {
+  const base = document.getElementById('pBaseCost')?.value.trim();
+  const mk   = document.getElementById('pMarkup')?.value.trim();
+  const cost = document.getElementById('pCostPerUnit');
+  const hint = document.getElementById('pPriceHint');
+  if (!cost) return;
+  if (base !== '' && base !== undefined) {
+    cost.value = sellFromBase(base, mk);
+    cost.readOnly = true;
+    if (hint) hint.textContent = `Base × (1 + ${mk !== '' ? mk : AppParams.defaultMarkupPct}% markup)`;
+  } else {
+    cost.readOnly = false;
+    if (hint) hint.textContent = 'Enter a base cost to calculate price from markup';
+  }
 }
 
 async function deleteProduct() {
@@ -891,8 +960,13 @@ function showNewMixModal() {
   document.getElementById('mixModalTitle').textContent = 'New Mix Template';
   ['mName','mDescription'].forEach(id => document.getElementById(id).value = '');
   document.getElementById('mActive').value = 'Yes';
+  document.getElementById('mSprayRate').value = AppSettings.defaultSprayRate || 2;
+  document.getElementById('mSeason').value  = AppParams.currentSeason || '';
+  document.getElementById('mProgram').value = '';
+  document.getElementById('mFavorite').checked = false;
   document.getElementById('mixChemLines').innerHTML = '';
   document.getElementById('btnDeleteMix').style.display = 'none';
+  fillProgramList();
   // Populate crop type from AppParams
   const cropSel = document.getElementById('mCropType');
   if (cropSel) cropSel.innerHTML = ['General', ...AppParams.crops].map(c => `<option>${c}</option>`).join('');
@@ -905,12 +979,19 @@ function editMix(templateId) {
   document.getElementById('editMixId').value          = t.TemplateID;
   document.getElementById('mixModalTitle').textContent = 'Edit Mix Template';
   document.getElementById('mName').value              = t.TemplateName;
+  const cropSelE = document.getElementById('mCropType');
+  if (cropSelE) cropSelE.innerHTML = ['General', ...AppParams.crops].map(c => `<option>${c}</option>`).join('');
   document.getElementById('mCropType').value          = t.CropType;
   document.getElementById('mActive').value            = t.Active;
   document.getElementById('mDescription').value       = t.Description;
+  document.getElementById('mSprayRate').value         = t.SprayRate || AppSettings.defaultSprayRate || 2;
+  document.getElementById('mSeason').value            = t.Season || '';
+  document.getElementById('mProgram').value           = t.Program || '';
+  document.getElementById('mFavorite').checked        = t.Favorite === 'Yes';
   document.getElementById('btnDeleteMix').style.display = '';
 
   // Load existing chemicals
+  fillProgramList();
   const prods = DB.templateProds.filter(p => p.TemplateID === templateId);
   document.getElementById('mixChemLines').innerHTML = '';
   prods.forEach(p => addMixChemLine(p));
@@ -954,6 +1035,13 @@ function addMixChemLine(prefill) {
         <option ${prefill?.SuppliedBy==='Customer'?'selected':''}>Customer</option>
       </select>
     </div>
+    <div class="form-group" style="margin:0">
+      <label class="form-label">Basis</label>
+      <select class="form-input rate-basis">
+        <option value="" ${!isPer100(prefill) ? 'selected' : ''}>per acre</option>
+        <option value="per 100 gal" ${isPer100(prefill) ? 'selected' : ''}>per 100 gal</option>
+      </select>
+    </div>
     <button class="chem-line-remove" onclick="this.parentElement.remove()">×</button>
   `;
   container.appendChild(div);
@@ -966,11 +1054,16 @@ async function saveMix() {
   const editId = document.getElementById('editMixId').value;
   const templateId = editId || nextId('TMPL', DB.templates.map(t => t.TemplateID));
 
+  const prevT = editId ? (DB.templates.find(t => t.TemplateID === editId) || {}) : {};
   const template = {
+    ...prevT,
+    Season:       document.getElementById('mSeason').value.trim(),
+    Program:      document.getElementById('mProgram').value.trim(),
+    Favorite:     document.getElementById('mFavorite').checked ? 'Yes' : '',
     TemplateID:   templateId,
     TemplateName: name,
     CropType:     document.getElementById('mCropType').value,
-    SprayRate:    parseFloat(document.getElementById('mSprayRate')?.value) || 15,
+    SprayRate:    parseFloat(document.getElementById('mSprayRate')?.value) || AppSettings.defaultSprayRate || 2,
     Active:       document.getElementById('mActive').value,
     Description:  document.getElementById('mDescription').value.trim(),
   };
@@ -1001,9 +1094,13 @@ async function saveMix() {
       RatePerAcre: parseFloat(inputs[0].value || 0),
       Unit:        selects[1].value,
       SuppliedBy:  selects[2].value,
-      Notes:       '',
+      Notes:       existing?.Notes && !/^Base: \$/.test(existing.Notes) ? existing.Notes : '',
+      RateBasis:   line.querySelector('.rate-basis')?.value || '',
     };
   });
+  // Lines removed in the editor must also be removed from the sheet
+  const keptIds = new Set(lines.map(l => l.LineID));
+  const removedLines = existingLines.filter(e => !keptIds.has(e.LineID));
 
   const saveBtn = document.getElementById('btnSaveMix');
   const origBtnText = saveBtn ? saveBtn.textContent : '';
@@ -1013,6 +1110,7 @@ async function saveMix() {
   try {
     await writeRow('templates', template);
     for (const line of lines) await writeRow('templateProds', line);
+    for (const gone of removedLines) await writeRow('templateProds', { LineID: gone.LineID, _delete: true });
   } catch (e) {
     console.warn('Template save failed:', e.message);
     showToast('Save failed — check connection and try again', 'error');
@@ -1041,12 +1139,19 @@ async function deleteMix() {
   const editId = document.getElementById('editMixId').value;
   if (!editId) return;
   if (!confirm('Delete this mix template? This cannot be undone.')) return;
+  const lineIds = DB.templateProds.filter(p => p.TemplateID === editId).map(p => p.LineID);
+  try {
+    for (const id of lineIds) await writeRow('templateProds', { LineID: id, _delete: true });
+    await writeRow('templates', { TemplateID: editId, _delete: true });
+  } catch (e) {
+    showToast('Delete failed — check connection and try again', 'error');
+    return;
+  }
   DB.templates     = DB.templates.filter(t => t.TemplateID !== editId);
   DB.templateProds = DB.templateProds.filter(p => p.TemplateID !== editId);
   saveToLocalStorage();
   closeModal();
   showToast('Template deleted', 'success');
-  await writeRow('templates', { TemplateID: editId, _delete: true });
   renderProducts();
 }
 
@@ -1601,6 +1706,71 @@ function openMapForField() {
 }
 
 
+
+// ── TEMPLATE HELPERS (v4.8) ─────────────────────────────────────────────────
+function fillProgramList() {
+  const dl = document.getElementById('mProgramList');
+  if (dl) dl.innerHTML = [...new Set(DB.templates.map(t => t.Program).filter(Boolean))].sort().map(p => `<option value="${p}">`).join('');
+}
+// RateBasis: '' or 'per acre' = rate is per acre; 'per 100 gal' = rate per 100 gal of spray water
+function isPer100(line) { return /100/.test(String(line?.RateBasis || '')); }
+function templateLineRatePerAcre(line, sprayRate) {
+  const r = parseFloat(line?.RatePerAcre || 0);
+  return isPer100(line) ? r * (parseFloat(sprayRate) || 0) / 100 : r;
+}
+function rateLabel(line) { return isPer100(line) ? `${line.RatePerAcre} ${line.Unit}/100 gal` : `${line.RatePerAcre} ${line.Unit}/ac`; }
+// Customer price per acre for a template (Me-supplied products only), computed live from Products
+function templateCostPerAcre(tmplId) {
+  const tmpl = DB.templates.find(t => t.TemplateID === tmplId);
+  const sr = parseFloat(tmpl?.SprayRate) || AppSettings.defaultSprayRate || 2;
+  let sell = 0, base = 0;
+  DB.templateProds.filter(p => p.TemplateID === tmplId && p.SuppliedBy !== 'Customer').forEach(p => {
+    const prod = DB.products.find(x => x.ProductID === p.ProductID);
+    if (!prod) return;
+    const qty = toBaseUnits(templateLineRatePerAcre(p, sr), p.Unit, prod.Unit);
+    sell += qty * parseFloat(prod.CostPerUnit || 0);
+    base += qty * parseFloat(prod.BaseCostPerUnit || (parseFloat(prod.CostPerUnit || 0) / (1 + (parseFloat(AppParams.defaultMarkupPct) || 0) / 100)));
+  });
+  return { sell, base };
+}
+// Sell price from base cost + markup (markup blank → default)
+function sellFromBase(base, markupPct) {
+  const m = (markupPct === '' || markupPct === null || markupPct === undefined || isNaN(parseFloat(markupPct)))
+    ? (parseFloat(AppParams.defaultMarkupPct) || 0) : parseFloat(markupPct);
+  return Math.round(parseFloat(base) * (1 + m / 100) * 10000) / 10000;
+}
+// Active templates sorted: favorites, current season, then program/option/name
+function sortedTemplates(filterFn) {
+  const cur = String(AppParams.currentSeason || '');
+  return DB.templates.filter(t => t.Active === 'Yes' && (!filterFn || filterFn(t))).sort((a, b) => {
+    const fa = a.Favorite === 'Yes' ? 0 : 1, fb = b.Favorite === 'Yes' ? 0 : 1;
+    if (fa !== fb) return fa - fb;
+    const sa = String(a.Season || '') === cur ? 0 : 1, sb = String(b.Season || '') === cur ? 0 : 1;
+    if (sa !== sb) return sa - sb;
+    if (String(a.Season||'') !== String(b.Season||'')) return String(b.Season||'').localeCompare(String(a.Season||''));
+    const pa = a.Program || 'zz', pb = b.Program || 'zz';
+    if (pa !== pb) return pa.localeCompare(pb);
+    const oa = parseFloat(a.OptionNumber) || 0, ob = parseFloat(b.OptionNumber) || 0;
+    if (oa !== ob) return oa - ob;
+    return (a.TemplateName || '').localeCompare(b.TemplateName || '');
+  });
+}
+function templateGroupLabel(t) {
+  if (t.Favorite === 'Yes') return '★ Favorites';
+  return [t.Season, t.Program].filter(Boolean).join(' · ') || 'Other templates';
+}
+function templateOptionsHTML(list, showRate) {
+  let html = '', group = null;
+  list.forEach(t => {
+    const g = templateGroupLabel(t);
+    if (g !== group) { if (group !== null) html += '</optgroup>'; html += `<optgroup label="${g}">`; group = g; }
+    const extra = showRate && t.SprayRate ? ' · ' + t.SprayRate + ' gal/ac' : '';
+    html += `<option value="${t.TemplateID}">${t.TemplateName} (${t.CropType}${extra})</option>`;
+  });
+  if (group !== null) html += '</optgroup>';
+  return html;
+}
+
 // ── UNIT CONVERSION ───────────────────────────────────────────────────────────
 // Convert an entered rate/amount from its display unit to the product's stored unit for cost math.
 // Liquid conversions all go to fl oz. Dry (lb / oz(wt)) pass through unchanged.
@@ -1826,9 +1996,7 @@ function populateMixCalcTemplates(cropFilter) {
   }
   const searchText = (document.getElementById('mixCalcSearch')?.value || '').toLowerCase();
   const prev = tmplSel.value;
-  tmplSel.innerHTML = '<option value="">— Select template —</option>';
-  DB.templates.filter(t => {
-    if (t.Active !== 'Yes') return false;
+  const list = sortedTemplates(t => {
     if (cropFilter !== 'All' && t.CropType !== cropFilter) return false;
     if (searchText) {
       // Match on template name or any product in the template
@@ -1838,12 +2006,8 @@ function populateMixCalcTemplates(cropFilter) {
       return nameMatch || prodMatch;
     }
     return true;
-  }).forEach(t => {
-    const o = document.createElement('option');
-    o.value = t.TemplateID;
-    o.textContent = t.TemplateName + ' (' + t.CropType + (t.SprayRate ? ' · ' + t.SprayRate + ' gal/ac' : '') + ')';
-    tmplSel.appendChild(o);
   });
+  tmplSel.innerHTML = '<option value="">— Select template —</option>' + templateOptionsHTML(list, true);
   if (prev) tmplSel.value = prev;
 }
 
@@ -1862,7 +2026,7 @@ function onMixCalcAcresInput() {
   // Sync gallons from acres
   const tmplId  = document.getElementById('mixCalcTemplate')?.value;
   const tmpl    = DB.templates.find(t => t.TemplateID === tmplId);
-  const galPerAc= parseFloat(tmpl?.SprayRate || 15);
+  const galPerAc= (parseFloat(tmpl?.SprayRate) || AppSettings.defaultSprayRate || 2);
   const acres   = parseFloat(document.getElementById('mixCalcAcres')?.value || 0);
   if (acres > 0) {
     const galEl = document.getElementById('mixCalcTotalGal');
@@ -1876,7 +2040,7 @@ function onMixCalcGalInput() {
   // Sync acres from gallons
   const tmplId  = document.getElementById('mixCalcTemplate')?.value;
   const tmpl    = DB.templates.find(t => t.TemplateID === tmplId);
-  const galPerAc= parseFloat(tmpl?.SprayRate || 15);
+  const galPerAc= (parseFloat(tmpl?.SprayRate) || AppSettings.defaultSprayRate || 2);
   const gal     = parseFloat(document.getElementById('mixCalcTotalGal')?.value || 0);
   if (gal > 0 && galPerAc > 0) {
     const acEl = document.getElementById('mixCalcAcres');
@@ -1888,7 +2052,7 @@ function onMixCalcGalInput() {
 function onMixCalcTemplateChange() {
   const tmplId = document.getElementById('mixCalcTemplate')?.value;
   const tmpl   = DB.templates.find(t => t.TemplateID === tmplId);
-  const rate   = parseFloat(tmpl?.SprayRate || 15);
+  const rate   = (parseFloat(tmpl?.SprayRate) || AppSettings.defaultSprayRate || 2);
   const rateEl = document.getElementById('mixCalcSprayRateDisplay');
   if (rateEl) rateEl.textContent = rate + ' gal/ac';
   // Populate back-calc product dropdown
@@ -1896,7 +2060,7 @@ function onMixCalcTemplateChange() {
   if (backSel && tmplId) {
     const prods = DB.templateProds.filter(p => p.TemplateID === tmplId);
     backSel.innerHTML = '<option value="">— Pick product —</option>' +
-      prods.map(p => `<option value="${p.LineID}" data-rate="${p.RatePerAcre}" data-unit="${p.Unit}">${p.ProductName} (${p.RatePerAcre} ${p.Unit}/ac)</option>`).join('');
+      prods.map(p => `<option value="${p.LineID}" data-rate="${templateLineRatePerAcre(p, rate)}" data-unit="${p.Unit}">${p.ProductName} (${rateLabel(p)})</option>`).join('');
     document.getElementById('mixBackAmount').value = '';
     document.getElementById('mixBackUnit').textContent = '—';
   }
@@ -1918,7 +2082,7 @@ function onMixBackCalcInput() {
   const acres   = amt / rate;
   const tmplId  = document.getElementById('mixCalcTemplate')?.value;
   const tmpl    = DB.templates.find(t => t.TemplateID === tmplId);
-  const galPerAc= parseFloat(tmpl?.SprayRate || 15);
+  const galPerAc= (parseFloat(tmpl?.SprayRate) || AppSettings.defaultSprayRate || 2);
   const gallons = acres * galPerAc;
   const acEl  = document.getElementById('mixCalcAcres');
   const galEl = document.getElementById('mixCalcTotalGal');
@@ -1935,7 +2099,7 @@ function runMixCalc() {
   if (!tmplId) { resultsEl.innerHTML = '<div class="calc-empty">Select a mix template above</div>'; return; }
 
   const tmpl     = DB.templates.find(t => t.TemplateID === tmplId);
-  const galPerAc = parseFloat(tmpl?.SprayRate || 15);
+  const galPerAc = (parseFloat(tmpl?.SprayRate) || AppSettings.defaultSprayRate || 2);
   const totalGal = parseFloat(document.getElementById('mixCalcTotalGal')?.value || 0);
   const totalAc  = parseFloat(document.getElementById('mixCalcAcres')?.value || 0);
   const tankSize = parseFloat(document.getElementById('mixCalcTankSize')?.value || 0);
@@ -1957,7 +2121,7 @@ function runMixCalc() {
   const galPerLoad = loads > 0 && gallons > 0 ? gallons / loads : gallons;
 
   const rows = prods.map(p => {
-    const rate       = parseFloat(p.RatePerAcre || 0);
+    const rate       = templateLineRatePerAcre(p, galPerAc);
     const totalAmt   = rate * acres;
     const perLoadAmt = loads > 0 ? totalAmt / loads : totalAmt;
     const totalDisp  = fmtAmt(totalAmt, p.Unit);
@@ -1966,7 +2130,7 @@ function runMixCalc() {
       <div class="calc-product-name">${p.ProductName}</div>
       <div class="calc-product-qty">${totalDisp} total</div>
       <div class="calc-product-detail">
-        <span>${perDisp}/load · ${rate} ${p.Unit}/ac</span>
+        <span>${perDisp}/load · ${rateLabel(p)}</span>
         <span style="color:var(--text-sub);font-size:0.75rem">${p.SuppliedBy === 'Customer' ? 'By customer' : ''}</span>
       </div>
     </div>`;
@@ -1995,6 +2159,15 @@ function renderSettings() {
   const el = document.getElementById('settingsContent');
   if (!el) return;
   el.innerHTML = `
+    <div class="detail-card" style="margin-bottom:1rem">
+      <div class="detail-section-title">App Key</div>
+      <div class="detail-row">
+        <span>Key for this device</span>
+        <input class="form-input" type="password" style="width:180px" autocomplete="off"
+          id="setApiKey" value="${AppSettings.apiKey || ''}" placeholder="Enter app key" onchange="saveSettingsUI(); syncData()">
+      </div>
+      <div style="font-size:0.75rem;color:var(--text-sub);padding:0 0.25rem">Required to read and save data. Enter it once per phone or computer.</div>
+    </div>
     <div class="detail-card" style="margin-bottom:1rem">
       <div class="detail-section-title">App Defaults</div>
       <div class="detail-row">
@@ -2061,6 +2234,8 @@ function saveSettingsUI() {
   const rate = parseFloat(document.getElementById('setSprayRate')?.value);
   const tank = parseFloat(document.getElementById('setTankSize')?.value);
   const crops = (document.getElementById('setCropList')?.value || '').split('\n').map(s => s.trim()).filter(Boolean);
+  const keyEl = document.getElementById('setApiKey');
+  if (keyEl) AppSettings.apiKey = keyEl.value.trim();
   if (!isNaN(rate)) AppSettings.defaultSprayRate = rate;
   if (!isNaN(tank)) AppSettings.defaultTankSize  = tank;
   if (crops.length) AppParams.crops = crops;
@@ -3728,8 +3903,7 @@ function populateOrderTemplates(cropFilter) {
   if (!tmplSel) return;
   const prev = tmplSel.value;
   tmplSel.innerHTML = '<option value="">— Select template —</option>' +
-    DB.templates.filter(t => t.Active === 'Yes' && (cropFilter === 'All' || t.CropType === cropFilter))
-      .map(t => `<option value="${t.TemplateID}">${t.TemplateName} (${t.CropType})</option>`).join('');
+    templateOptionsHTML(sortedTemplates(t => cropFilter === 'All' || t.CropType === cropFilter), false);
   if (prev) tmplSel.value = prev;
 }
 
@@ -3779,7 +3953,10 @@ function addChemicalLine(prefill) {
 function applyTemplate() {
   const tmplId = document.getElementById('fTemplate').value;
   if (!tmplId) return;
-  const prods = DB.templateProds.filter(p => p.TemplateID === tmplId);
+  const tmpl  = DB.templates.find(t => t.TemplateID === tmplId);
+  const sr    = parseFloat(tmpl?.SprayRate) || AppSettings.defaultSprayRate || 2;
+  const prods = DB.templateProds.filter(p => p.TemplateID === tmplId)
+    .map(p => ({ ...p, RatePerAcre: Math.round(templateLineRatePerAcre(p, sr) * 1000) / 1000 }));
   document.getElementById('chemicalLines').innerHTML = '';
   prods.forEach(p => addChemicalLine(p));
   showToast(`Applied ${prods.length} chemicals from template`, 'success');
@@ -3886,7 +4063,7 @@ async function saveOrder() {
     ScheduledDate: scheduledDate,
     CompletedDate: editId ? (DB.orders.find(o => o.OrderID === editId)?.CompletedDate || '') : '',
     PilotID: document.getElementById('fPilot').value,
-    PilotName: document.getElementById('fPilot').selectedOptions[0]?.text || '',
+    PilotName: DB.pilots.find(p => p.PilotID === document.getElementById('fPilot').value)?.Name || '',
     Status: status,
     PricingType: pricingType,
     RatePerAcre: ratePerAcre,
@@ -4002,20 +4179,20 @@ async function _writeRowImmediate(table, data) {
       method:  'POST',
       mode:    'no-cors',
       headers: { 'Content-Type': 'text/plain' },
-      body:    JSON.stringify({ action: 'write', table, data }),
+      body:    JSON.stringify({ action: 'write', table, data, key: AppSettings.apiKey || '' }),
     });
     console.log('Write POST:', table, data[Object.keys(data)[0]]);
     return;
   }
   // GET for all non-field tables
   const encoded = encodeURIComponent(JSON.stringify(data));
-  const getUrl  = `${GAS_URL}?action=write&table=${table}&data=${encoded}`;
+  const getUrl  = `${GAS_URL}?action=write&table=${table}&key=${apiKey()}&data=${encoded}`;
   if (getUrl.length > 6000) {
     // Safety fallback: very large non-field payload
     await fetch(GAS_URL, {
       method: 'POST', mode: 'no-cors',
       headers: { 'Content-Type': 'text/plain' },
-      body: JSON.stringify({ action: 'write', table, data }),
+      body: JSON.stringify({ action: 'write', table, data, key: AppSettings.apiKey || '' }),
     });
     console.log('Write POST (fallback):', table, data[Object.keys(data)[0]]);
     return;
@@ -4024,6 +4201,7 @@ async function _writeRowImmediate(table, data) {
   const result = await res.json();
   if (result.error) {
     console.warn('Write error:', result.error);
+    checkAuthError(result.error);
     throw new Error(result.error);
   }
   console.log('Write OK:', result.action, table, data[Object.keys(data)[0]]);
