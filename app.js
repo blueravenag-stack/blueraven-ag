@@ -35,7 +35,7 @@ let AppParams = {
   defaultTankSize: 100,
   defaultDailyAcres: 200,
   appName: 'Blue Raven Ag',
-  version: '4.8',
+  version: '4.8.1',
   currentSeason: '2027',
   defaultMarkupPct: 15,
   productCategories: ['Herbicide','Fungicide','Insecticide','Adjuvant','Fertilizer','Other'],
@@ -69,9 +69,84 @@ let AppSettings = {
 };
 
 function apiKey() { return encodeURIComponent(AppSettings.apiKey || ''); }
+
+// ── PHONE SETUP (QR) ─────────────────────────────────────────────────────────
+// The setup link carries the key in the URL fragment (#key=...), which browsers never send to a server.
+function applyKeyFromLink() {
+  const m = (location.hash || '').match(/[#&]key=([^&]+)/);
+  if (!m) return;
+  const key = decodeURIComponent(m[1]).trim();
+  history.replaceState(null, '', location.pathname + location.search);   // remove key from the address bar
+  if (!key) return;
+  AppSettings.apiKey = key;
+  saveSettings();
+  setTimeout(showInstallHint, 600);
+  showToast('App key saved on this device', 'success');
+}
+
+function isStandalone() {
+  return window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true;
+}
+
+function showInstallHint() {
+  if (isStandalone()) return;
+  const ios = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+  const steps = ios
+    ? 'Tap the Share button (square with arrow) → <strong>Add to Home Screen</strong> → Add.'
+    : 'Tap the ⋮ menu → <strong>Add to Home screen</strong> (or <strong>Install app</strong>).';
+  const el = document.createElement('div');
+  el.id = 'installHint';
+  el.style.cssText = 'position:fixed;left:12px;right:12px;bottom:12px;z-index:2000;background:var(--bg-card,#fff);color:var(--text,#111);border:1px solid var(--border,#ccc);border-radius:10px;padding:14px 16px;box-shadow:0 6px 24px rgba(0,0,0,.25);font-size:0.9rem;line-height:1.4';
+  el.innerHTML = `<strong>This phone is set up.</strong><br>To put Blue Raven on your home screen: ${steps}`
+    + (ios ? '<br><span style="font-size:0.78rem;opacity:.75">If the home-screen app asks for the key, scan the setup code again from inside it or paste the key in Settings.</span>' : '')
+    + '<div style="text-align:right;margin-top:8px"><button class="btn-ghost" onclick="this.closest(\'#installHint\').remove()">Got it</button></div>';
+  document.body.appendChild(el);
+}
+
+let _qrLibPromise = null;
+function loadQrLib() {
+  if (window.qrcode) return Promise.resolve();
+  if (!_qrLibPromise) _qrLibPromise = new Promise((resolve, reject) => {
+    const sc = document.createElement('script');
+    sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js';
+    sc.onload = resolve; sc.onerror = () => { _qrLibPromise = null; reject(new Error('QR library failed to load')); };
+    document.head.appendChild(sc);
+  });
+  return _qrLibPromise;
+}
+
+function phoneSetupLink() {
+  return location.origin + location.pathname + '#key=' + encodeURIComponent(AppSettings.apiKey || '');
+}
+
+async function showPhoneSetupQR() {
+  const box = document.getElementById('phoneSetupBox');
+  if (!box) return;
+  if (box.dataset.open === '1') { box.innerHTML = ''; box.dataset.open = ''; return; }
+  if (!AppSettings.apiKey) { showToast('Enter the app key on this device first', 'error'); return; }
+  try { await loadQrLib(); } catch (e) { showToast(e.message, 'error'); return; }
+  const qr = window.qrcode(0, 'M');
+  qr.addData(phoneSetupLink());
+  qr.make();
+  box.dataset.open = '1';
+  box.innerHTML = `
+    <div style="text-align:center;margin:0.75rem 0">
+      <div style="display:inline-block;background:#fff;padding:12px;border-radius:8px">${qr.createSvgTag({ cellSize: 5, margin: 2 })}</div>
+    </div>
+    <ol style="font-size:0.8rem;color:var(--text-sub);padding-left:1.2rem;margin:0 0 0.5rem">
+      <li>Open the phone's camera and point it at this code, then tap the link.</li>
+      <li>The app opens and saves the key on that phone.</li>
+      <li>Add it to the home screen when the app shows how.</li>
+    </ol>
+    <div style="font-size:0.75rem;color:var(--text-sub)">This code contains the app key. Only show it to phones you trust.</div>
+    <div style="margin-top:0.5rem;display:flex;gap:0.5rem;flex-wrap:wrap">
+      <button class="btn-ghost" onclick="navigator.clipboard?.writeText(phoneSetupLink()).then(()=>showToast('Setup link copied','success'))">Copy setup link</button>
+      <button class="btn-ghost" onclick="showPhoneSetupQR()">Hide</button>
+    </div>`;
+}
 function checkAuthError(msg) {
   if (/unauthori[sz]ed/i.test(msg || '')) {
-    showToast('App key missing or wrong — enter it in Settings', 'error');
+    showToast('App key missing or wrong — scan the setup code from Settings on a working device, or enter it in Settings', 'error');
     return true;
   }
   return false;
@@ -138,6 +213,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   await loadParams();   // load params.json before anything renders
   loadFromLocalStorage();
+  applyKeyFromLink();   // phone setup: #key=... from the setup QR
   loadPersistedGDU();   // restore cached GDU results for schedule cards
   syncData();
 });
@@ -2167,6 +2243,8 @@ function renderSettings() {
           id="setApiKey" value="${AppSettings.apiKey || ''}" placeholder="Enter app key" onchange="saveSettingsUI(); syncData()">
       </div>
       <div style="font-size:0.75rem;color:var(--text-sub);padding:0 0.25rem">Required to read and save data. Enter it once per phone or computer.</div>
+      <div style="margin-top:0.6rem"><button class="btn-primary" onclick="showPhoneSetupQR()">📱 Set up a phone</button></div>
+      <div id="phoneSetupBox"></div>
     </div>
     <div class="detail-card" style="margin-bottom:1rem">
       <div class="detail-section-title">App Defaults</div>
