@@ -35,7 +35,7 @@ let AppParams = {
   defaultTankSize: 100,
   defaultDailyAcres: 200,
   appName: 'Blue Raven Ag',
-  version: '4.9',
+  version: '4.9.1',
   defaultAppFee: 14,
   currentSeason: '2027',
   defaultMarkupPct: 15,
@@ -425,6 +425,18 @@ function renderDashboard() {
   if (actEl) actEl.innerHTML = actions.map(([i, l, s, fn]) =>
     `<button class="dash-action" onclick="${fn}"><span class="da-icon">${i}</span><span class="da-label">${l}</span><span class="da-sub">${s}</span></button>`).join('');
 
+  // Pilot day sheets for today and tomorrow
+  const psEl = document.getElementById('dashPilot');
+  if (psEl) {
+    const tom = addDaysISO(today, 1);
+    const dayJobs = d => DB.orders.filter(o => (o.ScheduledDate || o.OrderDate || '') === d);
+    psEl.innerHTML = [[today, 'Today'], [tom, 'Tomorrow']].map(([d, l]) => {
+      const jobs = dayJobs(d), ac = jobs.reduce((s, o) => s + orderAcres(o), 0);
+      const sub = jobs.length ? `${jobs.length} job${jobs.length !== 1 ? 's' : ''} · ${ac.toFixed(0)} ac` : 'Nothing scheduled';
+      return `<button class="dash-pilot${jobs.length ? '' : ' empty'}" onclick="printPilotSheet('${d}')"><span class="dp-icon">🗺</span><span><span class="dp-label">Pilot sheet · ${l}</span><span class="dp-sub">${fmtDate(d)} · ${sub}</span></span></button>`;
+    }).join('');
+  }
+
   // Favorite mixes → straight into the calc
   const favEl = document.getElementById('dashFavs');
   if (favEl) {
@@ -671,6 +683,39 @@ function copyQuoteText() {
     .catch(() => { prompt('Copy the quote:', t); });
 }
 
+
+// ── IN-APP REPORT VIEWER (v4.9.1) ─────────────────────────────────────────────
+// Reports open in a full-screen panel with Back + Print instead of a new window,
+// so the home-screen app always has a way back.
+function showReport(html) {
+  closeReport(true);
+  const ov = document.createElement('div');
+  ov.id = 'reportOverlay';
+  ov.innerHTML = `<div class="rep-bar"><button class="rep-btn" onclick="closeReport()">← Back</button>
+    <button class="rep-btn rep-print" onclick="printReport()">🖨 Print / Save PDF</button></div>
+    <iframe id="reportFrame" title="Report"></iframe>`;
+  document.body.appendChild(ov);
+  document.body.classList.add('report-open');
+  const inject = '<script>window.close=function(){parent.closeReport()};<\/script><style>.no-print-btn{display:none!important}</style>';
+  const f = ov.querySelector('iframe');
+  f.srcdoc = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, m => m + inject) : inject + html;
+  try { history.pushState({ brReport: 1 }, ''); } catch (e) {}
+}
+function closeReport(silent) {
+  const ov = document.getElementById('reportOverlay');
+  if (!ov) return;
+  ov.remove();
+  document.body.classList.remove('report-open');
+  if (!silent && history.state && history.state.brReport) { try { history.back(); } catch (e) {} }
+}
+function printReport() {
+  const f = document.getElementById('reportFrame');
+  if (!f) return;
+  try { f.contentWindow.focus(); f.contentWindow.print(); }
+  catch (e) { showToast('Printing is not available here', 'error'); }
+}
+window.addEventListener('popstate', () => { if (document.getElementById('reportOverlay')) closeReport(true); });
+
 function printQuote() {
   const q = quoteCalc();
   if (!q.lines.length && !q.fee) { showToast('Nothing to print yet', 'error'); return; }
@@ -678,9 +723,7 @@ function printQuote() {
   const field = document.getElementById('qField').value.trim();
   const esc = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
   const rows = q.lines.map(x => `<tr><td>${esc(x.p.ProductName)} — ${fmtRate(x.rate, x.l.unit)}/ac${x.l.by === 'Customer' ? ' (customer supplied)' : ''}</td><td>${money(x.sellPerAc)}</td><td>${q.acres ? money(x.sellPerAc * q.acres) : ''}</td></tr>`).join('');
-  const w = window.open('', '_blank');
-  if (!w) { showToast('Allow pop-ups to print', 'error'); return; }
-  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Quote</title><style>
+  showReport(`<!doctype html><html><head><meta charset="utf-8"><title>Quote</title><style>
     body{font-family:Arial,sans-serif;color:#111;max-width:720px;margin:32px auto;padding:0 16px}
     h1{margin:0;font-size:28px} .sub{color:#555;margin:4px 0 20px}
     table{width:100%;border-collapse:collapse;margin-top:12px} th,td{padding:8px 6px;border-bottom:1px solid #ddd;text-align:right}
@@ -692,8 +735,7 @@ function printQuote() {
     <tr><td>Drone application</td><td>${money(q.fee)}</td><td>${q.acres ? money(q.fee * q.acres) : ''}</td></tr>${rows}
     <tr class="tot"><td>Total</td><td>${money(q.totalPerAc)}</td><td>${q.acres ? money(q.total) : ''}</td></tr></tbody></table>
     <div class="note">Prices are estimates based on current product pricing and may change. Products marked customer supplied are not included in the price.</div>
-    <script>window.onload=()=>window.print()<\/script></body></html>`);
-  w.document.close();
+    </body></html>`);
 }
 
 function resetQuote() {
@@ -1184,17 +1226,62 @@ function clearCustPin() {
   document.getElementById('cMapLng').value = '';
   updateCustomerMapStatus('', '');
 }
+function prodFilterState() {
+  let s = {};
+  try { s = JSON.parse(localStorage.getItem('br_prod_filters') || '{}'); } catch (e) {}
+  return Object.assign({ pq: '', pcat: '', pstat: 'Yes', psort: 'cat', mq: '', mseason: '', mcrop: '', mprog: '', mstat: 'Yes', mfav: false }, s);
+}
+function saveProdFilters() {
+  const g = id => document.getElementById(id);
+  const s = {
+    pq: g('pfSearch')?.value || '', pcat: g('pfCategory')?.value || '', pstat: g('pfStatus')?.value ?? 'Yes', psort: g('pfSort')?.value || 'cat',
+    mq: g('mfSearch')?.value || '', mseason: g('mfSeason')?.value || '', mcrop: g('mfCrop')?.value || '', mprog: g('mfProgram')?.value || '',
+    mstat: g('mfStatus')?.value ?? 'Yes', mfav: !!g('mfFav')?.checked,
+  };
+  try { localStorage.setItem('br_prod_filters', JSON.stringify(s)); } catch (e) {}
+  return s;
+}
+function fillSelect(id, values, allLabel, current) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.innerHTML = `<option value="">${allLabel}</option>` + values.map(v => `<option value="${v}">${v}</option>`).join('');
+  el.value = values.includes(current) ? current : '';
+}
 function renderProducts() {
-  // Products table — rows are clickable to edit
-  document.getElementById('productsList').innerHTML = DB.products.length ?
-    `<table class="product-table">
+  const s = prodFilterState();
+  const uniq = arr => [...new Set(arr.filter(Boolean).map(String))].sort();
+  fillSelect('pfCategory', uniq(DB.products.map(p => p.Category)), 'All categories', s.pcat);
+  fillSelect('mfSeason', uniq(DB.templates.map(t => t.Season)).reverse(), 'All seasons', s.mseason);
+  fillSelect('mfCrop', uniq(DB.templates.map(t => t.CropType)), 'All crops', s.mcrop);
+  fillSelect('mfProgram', uniq(DB.templates.map(t => t.Program)), 'All programs', s.mprog);
+  const set = (id, v) => { const e = document.getElementById(id); if (e) { if (e.type === 'checkbox') e.checked = !!v; else e.value = v; } };
+  set('pfSearch', s.pq); set('pfStatus', s.pstat); set('pfSort', s.psort);
+  set('mfSearch', s.mq); set('mfStatus', s.mstat); set('mfFav', s.mfav);
+  renderProductList(); renderMixList();
+}
+function renderProductList() {
+  const s = saveProdFilters();
+  const q = s.pq.toLowerCase().trim();
+  let list = DB.products.filter(p =>
+    (!s.pstat || (s.pstat === 'No' ? p.Active === 'No' : p.Active !== 'No')) &&
+    (!s.pcat || p.Category === s.pcat) &&
+    (!q || [p.ProductName, p.Manufacturer, p.Category, p.Notes].join(' ').toLowerCase().includes(q)));
+  const byName = (a, b) => (a.ProductName || '').localeCompare(b.ProductName || '');
+  if (s.psort === 'name') list.sort(byName);
+  else if (s.psort === 'price') list.sort((a, b) => (parseFloat(b.CostPerUnit) || 0) - (parseFloat(a.CostPerUnit) || 0));
+  else list.sort((a, b) => (a.Category || 'zz').localeCompare(b.Category || 'zz') || byName(a, b));
+  const cnt = document.getElementById('pfCount');
+  if (cnt) cnt.textContent = `${list.length} of ${DB.products.length}`;
+  const money3 = v => (v !== '' && v !== undefined && v !== null && !isNaN(parseFloat(v))) ? '$' + parseFloat(v).toFixed(3) : '';
+  document.getElementById('productsList').innerHTML = list.length ?
+    `<div class="table-scroll"><table class="product-table">
       <thead><tr><th>Product</th><th>Category</th><th>Unit</th><th>Base/Unit</th><th>Markup</th><th>Price/Unit</th><th>REI (hrs)</th><th>PHI (days)</th><th>Notes</th></tr></thead>
-      <tbody>${[...DB.products].sort((a,b) => (a.Category||'zz').localeCompare(b.Category||'zz') || (a.ProductName||'').localeCompare(b.ProductName||'')).map(p => `
+      <tbody>${list.map(p => `
         <tr onclick="editProduct('${p.ProductID}')" style="cursor:pointer${p.Active === 'No' ? ';opacity:0.5' : ''}" title="Click to edit">
           <td><strong>${p.ProductName}</strong>${p.Manufacturer ? `<div style="font-size:0.72rem;color:var(--text-sub)">${p.Manufacturer}</div>` : ''}</td>
           <td>${p.Category || ''}</td>
           <td class="mono">${p.Unit}</td>
-          <td class="mono">${p.BaseCostPerUnit !== '' && p.BaseCostPerUnit !== undefined ? '$' + parseFloat(p.BaseCostPerUnit||0).toFixed(3) : ''}</td>
+          <td class="mono">${money3(p.BaseCostPerUnit)}</td>
           <td class="mono">${p.MarkupPct !== '' && p.MarkupPct !== undefined ? p.MarkupPct + '%' : ''}</td>
           <td class="mono">$${parseFloat(p.CostPerUnit||0).toFixed(3)}</td>
           <td class="mono">${p.REI_Hours}</td>
@@ -1202,17 +1289,37 @@ function renderProducts() {
           <td style="color:var(--text-sub)">${p.Notes}</td>
         </tr>`).join('')}
       </tbody>
-    </table>` :
-    '<div class="empty-state">No products loaded</div>';
-
-  // Mix templates — header is clickable to edit
-  document.getElementById('mixesList').innerHTML = DB.templates.length ?
-    DB.templates.map(t => {
+    </table></div>
+    <div class="prod-cards">${list.map(p => `
+      <div class="prod-card${p.Active === 'No' ? ' inactive' : ''}" onclick="editProduct('${p.ProductID}')">
+        <div class="pc-main"><strong>${p.ProductName}</strong><span class="mono">$${parseFloat(p.CostPerUnit||0).toFixed(2)}/${p.Unit}</span></div>
+        <div class="pc-sub">${[p.Category, p.Manufacturer, money3(p.BaseCostPerUnit) ? 'cost ' + money3(p.BaseCostPerUnit) : '', p.MarkupPct !== '' && p.MarkupPct !== undefined ? p.MarkupPct + '% markup' : '', p.Active === 'No' ? 'Inactive' : ''].filter(Boolean).join(' · ')}</div>
+      </div>`).join('')}</div>` :
+    `<div class="empty-state">${DB.products.length ? 'No products match these filters' : 'No products loaded'}</div>`;
+}
+function renderMixList() {
+  const s = saveProdFilters();
+  const q = s.mq.toLowerCase().trim();
+  const pool = DB.templates.filter(t =>
+    (!s.mstat || (s.mstat === 'No' ? t.Active !== 'Yes' : t.Active === 'Yes')) &&
+    (!s.mseason || String(t.Season || '') === s.mseason) &&
+    (!s.mcrop || t.CropType === s.mcrop) &&
+    (!s.mprog || t.Program === s.mprog) &&
+    (!s.mfav || t.Favorite === 'Yes') &&
+    (!q || (t.TemplateName || '').toLowerCase().includes(q) ||
+      DB.templateProds.some(l => l.TemplateID === t.TemplateID && (l.ProductName || '').toLowerCase().includes(q))));
+  // same order as the pickers: favorites, current season, program, option
+  const order = new Map(sortedTemplates().map((t, i) => [t.TemplateID, i]));
+  pool.sort((a, b) => (order.has(a.TemplateID) ? order.get(a.TemplateID) : 1e6) - (order.has(b.TemplateID) ? order.get(b.TemplateID) : 1e6) || (a.TemplateName || '').localeCompare(b.TemplateName || ''));
+  const cnt = document.getElementById('mfCount');
+  if (cnt) cnt.textContent = `${pool.length} of ${DB.templates.length}`;
+  document.getElementById('mixesList').innerHTML = pool.length ?
+    pool.map(t => {
       const prods = DB.templateProds.filter(p => p.TemplateID === t.TemplateID);
       const cpa   = templateCostPerAcre(t.TemplateID);
       return `<div class="mix-card">
         <div class="mix-header" onclick="editMix('${t.TemplateID}')">
-          <div>
+          <div style="min-width:0">
             <div class="mix-name">${t.TemplateName}</div>
             <div class="mix-crop">${t.Favorite === 'Yes' ? '★ ' : ''}${[t.Season, t.Program].filter(Boolean).join(' · ')}${t.Season || t.Program ? ' · ' : ''}${t.CropType} · ${t.SprayRate || AppSettings.defaultSprayRate} gal/ac · ${prods.length} product${prods.length !== 1 ? 's' : ''} · $${cpa.sell.toFixed(2)}/ac chem · tap to edit</div>
           </div>
@@ -1229,7 +1336,7 @@ function renderProducts() {
         </div>
       </div>`;
     }).join('') :
-    '<div class="empty-state">No mix templates loaded</div>';
+    `<div class="empty-state">${DB.templates.length ? 'No mix templates match these filters' : 'No mix templates loaded'}</div>`;
 }
 
 // ── PRODUCT MODAL ─────────────────────────────────────────────────────────────
@@ -3182,18 +3289,15 @@ window.addEventListener('load', function() {
 <\/script>
 </body></html>`;
 
-  const win = window.open('', '_blank');
-  if (!win) { showToast('Pop-up blocked — please allow pop-ups for this site', 'error'); return; }
-  win.document.write(html);
-  win.document.close();
+  showReport(html);
 }
 
 // ── PILOT DAY SHEET ───────────────────────────────────────────────────────────
-function printPilotSheet() {
-  const { from, to, label } = getReportDateRange();
-  const pilotFilter    = document.getElementById('reportPilot')?.value    || '';
-  const statusFilter   = document.getElementById('reportStatus')?.value   || '';
-  const customerFilter = document.getElementById('reportCustomer')?.value || '';
+function printPilotSheet(forDate) {
+  const { from, to, label } = forDate ? { from: forDate, to: forDate, label: fmtDate(forDate) } : getReportDateRange();
+  const pilotFilter    = forDate ? '' : (document.getElementById('reportPilot')?.value    || '');
+  const statusFilter   = forDate ? '' : (document.getElementById('reportStatus')?.value   || '');
+  const customerFilter = forDate ? '' : (document.getElementById('reportCustomer')?.value || '');
 
   const filtered = DB.orders.filter(o => {
     const d = o.ScheduledDate || o.OrderDate || '';
@@ -3209,7 +3313,7 @@ function printPilotSheet() {
     return (a.ScheduledDate||a.OrderDate||'').localeCompare(b.ScheduledDate||b.OrderDate||'');
   });
 
-  if (!filtered.length) { showToast('No orders in current filter for day sheet', 'error'); return; }
+  if (!filtered.length) { showToast(forDate ? 'Nothing scheduled for ' + fmtDate(forDate) : 'No orders in current filter for day sheet', 'error'); return; }
 
   // Group: pilot → date → [orders]
   const pilotDayMap = {};
@@ -3360,10 +3464,7 @@ window.addEventListener('load', function() {
 <\/script>
 </body></html>`;
 
-  const win = window.open('', '_blank');
-  if (!win) { showToast('Pop-up blocked — please allow pop-ups for this site', 'error'); return; }
-  win.document.write(html);
-  win.document.close();
+  showReport(html);
 }
 
 
@@ -4428,6 +4529,7 @@ function editCurrentOrder() {
   document.getElementById('fPlantingDate').value = o.PlantingDate || '';
   document.getElementById('fRelativeMaturity').value = o.RelativeMaturity || '';
   document.getElementById('fScheduledDate').value = o.ScheduledDate || '';
+  setOrderTemplateValue(o.TemplateUsed || '');
 
   // Load selected fields from orderFields
   orderFieldsSelected = DB.orderFields
@@ -4505,7 +4607,20 @@ function populateOrderTemplates(cropFilter) {
   const prev = tmplSel.value;
   tmplSel.innerHTML = '<option value="">— Select template —</option>' +
     templateOptionsHTML(sortedTemplates(t => cropFilter === 'All' || t.CropType === cropFilter), false);
-  if (prev) tmplSel.value = prev;
+  if (prev) setOrderTemplateValue(prev);
+}
+
+// Select a template in the order form, adding it if it is inactive or filtered out
+function setOrderTemplateValue(id) {
+  const tmplSel = document.getElementById('fTemplate');
+  if (!tmplSel) return;
+  if (id && ![...tmplSel.options].some(o => o.value === id)) {
+    const t = DB.templates.find(x => x.TemplateID === id);
+    const opt = document.createElement('option');
+    opt.value = id; opt.textContent = (t ? t.TemplateName : id) + (t && t.Active !== 'Yes' ? ' (inactive)' : '');
+    tmplSel.appendChild(opt);
+  }
+  tmplSel.value = id || '';
 }
 
 function filterOrderTemplates(crop, btn) {

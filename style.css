@@ -1339,3 +1339,58 @@ body.light .leaflet-container { background: #e8e8e8; }
 @media (max-width:768px) {
   #view-calculator .calc-results { scroll-margin-top:60px; }
 }
+
+/* ── v4.9.1: phone width fixes ── */
+.main { min-width: 0; }
+.calc-container > *, .form-row > *, .form-group, .q-line > *, .dash-grid > * { min-width: 0; }
+select, .form-input, .filter-select, .filter-input { max-width: 100%; }
+select { text-overflow: ellipsis; }
+@media (max-width: 768px) {
+  .calc-container, .form-row { grid-template-columns: minmax(0, 1fr); }
+}
+.table-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.prod-cards { display: none; }
+@media (max-width: 768px) {
+  #productsList .table-scroll { display: none; }
+  .prod-cards { display: flex; flex-direction: column; gap: 0.4rem; }
+}
+.prod-card { background: var(--bg2); border: 1px solid var(--border); border-radius: var(--radius); padding: 0.65rem 0.85rem; cursor: pointer; }
+.prod-card.inactive { opacity: 0.55; }
+.prod-card .pc-main { display: flex; justify-content: space-between; gap: 0.5rem; }
+.prod-card .pc-main strong { min-width: 0; overflow-wrap: anywhere; }
+.prod-card .pc-main .mono { font-family: var(--font-mono); white-space: nowrap; }
+.prod-card .pc-sub { font-size: 0.75rem; color: var(--text-sub); margin-top: 0.15rem; }
+.mix-header { gap: 0.5rem; }
+.mix-name { overflow-wrap: anywhere; }
+.chem-table { width: 100%; }
+
+/* products & mixes filter bar */
+.prod-filters { flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; }
+.prod-filters .filter-input { flex: 1 1 180px; min-width: 0; }
+.prod-filters .filter-select { flex: 0 1 auto; }
+.prod-filters .btn-primary { margin-left: auto; }
+.filter-count { font-size: 0.75rem; color: var(--text-sub); white-space: nowrap; }
+.filter-check { display: flex; align-items: center; gap: 0.3rem; font-size: 0.8rem; color: var(--text-sub); white-space: nowrap; }
+@media (max-width: 480px) {
+  .prod-filters { flex-direction: row; }
+  .prod-filters .filter-input { flex-basis: 100%; }
+  .prod-filters .filter-select { flex: 1 1 45%; }
+  .prod-filters .btn-primary { width: 100%; margin-left: 0; }
+}
+
+/* dashboard pilot sheet buttons */
+.dash-pilots { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; margin-bottom: 1rem; }
+.dash-pilot { display: flex; align-items: center; gap: 0.6rem; text-align: left; background: var(--bg2); border: 1px solid var(--accent); border-radius: var(--radius); padding: 0.7rem 0.85rem; color: var(--text); cursor: pointer; font: inherit; min-width: 0; }
+.dash-pilot.empty { border-color: var(--border); opacity: 0.7; }
+.dash-pilot .dp-icon { font-size: 1.3rem; }
+.dash-pilot .dp-label { display: block; font-weight: 600; }
+.dash-pilot .dp-sub { display: block; font-size: 0.75rem; color: var(--text-sub); }
+@media (max-width: 480px) { .dash-pilots { grid-template-columns: 1fr; } }
+
+/* in-app report viewer */
+#reportOverlay { position: fixed; inset: 0; z-index: 5000; background: #fff; display: flex; flex-direction: column; }
+#reportOverlay .rep-bar { display: flex; justify-content: space-between; gap: 0.5rem; padding: 0.6rem 0.75rem; padding-top: calc(0.6rem + env(safe-area-inset-top)); background: #0d1117; border-bottom: 1px solid #30363d; }
+#reportOverlay .rep-btn { font: inherit; font-weight: 600; padding: 0.55rem 0.9rem; border-radius: 8px; border: 1px solid #30363d; background: #161b22; color: #fff; cursor: pointer; }
+#reportOverlay .rep-print { background: #0414e6; border-color: #0414e6; }
+#reportOverlay iframe { flex: 1; width: 100%; border: 0; background: #fff; }
+body.report-open { overflow: hidden; }

@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=4.9.1">
 </head>
 <body>
 
@@ -142,6 +142,7 @@
     </div>
 
     <div class="dash-actions" id="dashActions"></div>
+    <div class="dash-pilots" id="dashPilot"></div>
     <div id="dashFavs"></div>
     <div class="dash-grid">
       <div class="dash-card"><div class="dash-card-title">Today &amp; this week</div><div id="dashWeek"></div></div>
@@ -239,13 +240,25 @@
       <button class="tab" onclick="switchTab('mixes', this)">Mix Templates</button>
     </div>
     <div id="tab-products" class="tab-content active">
-      <div style="display:flex;justify-content:flex-end;margin-bottom:0.75rem">
+      <div class="filter-bar prod-filters">
+        <input class="filter-input" type="text" id="pfSearch" placeholder="Search products..." oninput="renderProductList()">
+        <select class="filter-select" id="pfCategory" onchange="renderProductList()"><option value="">All categories</option></select>
+        <select class="filter-select" id="pfStatus" onchange="renderProductList()"><option value="Yes">Active</option><option value="No">Inactive</option><option value="">All</option></select>
+        <select class="filter-select" id="pfSort" onchange="renderProductList()"><option value="cat">Sort: category</option><option value="name">Sort: name</option><option value="price">Sort: price</option></select>
+        <span class="filter-count" id="pfCount"></span>
         <button class="btn-primary" onclick="showNewProductModal()">+ New Product</button>
       </div>
       <div id="productsList"></div>
     </div>
     <div id="tab-mixes" class="tab-content">
-      <div style="display:flex;justify-content:flex-end;margin-bottom:0.75rem">
+      <div class="filter-bar prod-filters">
+        <input class="filter-input" type="text" id="mfSearch" placeholder="Search mix or product..." oninput="renderMixList()">
+        <select class="filter-select" id="mfSeason" onchange="renderMixList()"><option value="">All seasons</option></select>
+        <select class="filter-select" id="mfCrop" onchange="renderMixList()"><option value="">All crops</option></select>
+        <select class="filter-select" id="mfProgram" onchange="renderMixList()"><option value="">All programs</option></select>
+        <select class="filter-select" id="mfStatus" onchange="renderMixList()"><option value="Yes">Active</option><option value="No">Inactive</option><option value="">All</option></select>
+        <label class="filter-check"><input type="checkbox" id="mfFav" onchange="renderMixList()"> ★ only</label>
+        <span class="filter-count" id="mfCount"></span>
         <button class="btn-primary" onclick="showNewMixModal()">+ New Mix Template</button>
       </div>
       <div id="mixesList"></div>
@@ -830,9 +843,9 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/jszip@3.10.1/dist/jszip.min.js"></script>
 <script src="https://unpkg.com/shapefile@0.6.6/dist/shapefile.js"></script>
-<script src="geo.js"></script>
-<script src="gdu.js"></script>
-<script src="mapModal.js"></script>
-<script src="app.js"></script>
+<script src="geo.js?v=4.9.1"></script>
+<script src="gdu.js?v=4.9.1"></script>
+<script src="mapModal.js?v=4.9.1"></script>
+<script src="app.js?v=4.9.1"></script>
 </body>
 </html>
