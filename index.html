@@ -84,6 +84,10 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h8M8 10h8M8 14h4"/></svg>
       Batch Calc
     </a></li>
+    <li><a href="#" class="nav-link" data-view="quote">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1v22M17 5H9.5a3.5 3.5 0 000 7h5a3.5 3.5 0 010 7H6"/></svg>
+      Quick Quote
+    </a></li>
     <li><a href="#" class="nav-link" data-view="reports">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
       Reports
@@ -137,26 +141,14 @@
       <button class="btn-primary" onclick="showNewOrderModal()">+ New Order</button>
     </div>
 
-    <div class="stat-grid" id="statGrid">
-      <div class="stat-card">
-        <div class="stat-label">Open Orders</div>
-        <div class="stat-value" id="statOpen">—</div>
-      </div>
-      <div class="stat-card accent">
-        <div class="stat-label">Scheduled</div>
-        <div class="stat-value" id="statScheduled">—</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">Completed (Month)</div>
-        <div class="stat-value" id="statCompleted">—</div>
-      </div>
-      <div class="stat-card warn">
-        <div class="stat-label">Uninvoiced</div>
-        <div class="stat-value" id="statUninvoiced">—</div>
-      </div>
+    <div class="dash-actions" id="dashActions"></div>
+    <div id="dashFavs"></div>
+    <div class="dash-grid">
+      <div class="dash-card"><div class="dash-card-title">Today &amp; this week</div><div id="dashWeek"></div></div>
+      <div class="dash-card"><div class="dash-card-title">Needs attention</div><div id="dashAttention"></div></div>
     </div>
-
-    <div class="section-header">
+    <div class="dash-card" style="margin-top:1rem"><div class="dash-card-title" id="dashSeasonTitle">Season to date</div><div id="dashSeason"></div></div>
+    <div class="section-header" style="margin-top:1rem">
       <h2 class="section-title">Upcoming Orders</h2>
     </div>
     <div id="dashOrders" class="order-list"></div>
@@ -330,11 +322,15 @@
         <div class="calc-panel">
           <h3 class="panel-title">Mix Calculator</h3>
           <p class="panel-sub">Calculate chemical quantities for any batch size without needing an order.</p>
+          <div id="mixQuickPicks"></div>
           <div class="form-group">
             <label class="form-label">Mix Template</label>
-            <select class="form-input" id="mixCalcTemplate" onchange="onMixCalcTemplateChange()">
-              <option value="">— Select template —</option>
-            </select>
+            <div id="mixTmplRow" style="display:flex;gap:0.4rem">
+              <select class="form-input" id="mixCalcTemplate" onchange="onMixCalcTemplateChange()" style="flex:1;min-width:0">
+                <option value="">— Select template —</option>
+              </select>
+              <button class="btn-ghost mix-star" id="mixStarBtn" title="Favorite this mix" onclick="toggleMixFavorite()">☆</button>
+            </div>
           </div>
           <div style="font-size:0.78rem;color:var(--text-sub);margin:0.3rem 0 0.6rem">
             Spray rate from template: <strong id="mixCalcSprayRateDisplay">—</strong>
@@ -369,13 +365,49 @@
               </div>
               <div style="flex:1;min-width:60px">
                 <label class="form-label">Unit</label>
-                <span class="form-input" id="mixBackUnit" style="display:flex;align-items:center;background:var(--bg2);color:var(--text-sub)">—</span>
+                <select class="form-input" id="mixBackUnit" onchange="onMixBackCalcInput()"><option>—</option></select>
               </div>
             </div>
+            <div id="mixJugButtons" style="display:flex;gap:0.4rem;flex-wrap:wrap;margin-top:0.5rem"></div>
           </div>
         </div>
         <div class="calc-results" id="mixCalcResults"><div class="calc-empty">Select a template and enter gallons above</div></div>
       </div>
+    </div>
+  </div>
+  <div class="view" id="view-quote">
+    <div class="view-header">
+      <div><h1 class="view-title">Quick Quote</h1><p class="view-sub">Price a mix for any acres. Nothing is saved.</p></div>
+      <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+        <button class="btn-ghost" onclick="copyQuoteText()">Copy text</button>
+        <button class="btn-ghost" onclick="printQuote()">Print</button>
+        <button class="btn-ghost" onclick="resetQuote()">Clear</button>
+      </div>
+    </div>
+    <div class="calc-container">
+      <div class="calc-panel">
+        <div class="form-row">
+          <div class="form-group"><label class="form-label">Customer (optional)</label><input class="form-input" id="qCustomer" type="text" placeholder="Name for the printout" oninput="renderQuote()"></div>
+          <div class="form-group"><label class="form-label">Field / note (optional)</label><input class="form-input" id="qField" type="text" placeholder="e.g. Home place" oninput="renderQuote()"></div>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label class="form-label">Acres</label><input class="form-input" id="qAcres" type="number" step="0.1" placeholder="e.g. 80" oninput="renderQuote()"></div>
+          <div class="form-group"><label class="form-label">Application $/ac</label><input class="form-input" id="qAppFee" type="number" step="0.25" oninput="renderQuote()"></div>
+          <div class="form-group"><label class="form-label">Spray rate (gal/ac)</label><input class="form-input" id="qSprayRate" type="number" step="0.5" oninput="onQuoteSprayRate()"></div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Start from a template</label>
+          <input class="filter-input" id="qTmplSearch" type="text" placeholder="Search template or product..." oninput="fillQuoteTemplates()" style="width:100%;margin-bottom:0.4rem">
+          <div style="display:flex;gap:0.4rem">
+            <select class="form-input" id="qTemplate" style="flex:1;min-width:0"><option value="">— Select template —</option></select>
+            <button class="btn-primary" onclick="loadQuoteTemplate()">Load</button>
+          </div>
+        </div>
+        <div class="form-label" style="margin-top:0.5rem">Products</div>
+        <div id="qLines"></div>
+        <button class="btn-ghost" onclick="addQuoteLine()">+ Add product</button>
+      </div>
+      <div class="calc-results" id="qResults"><div class="calc-empty">Enter acres and add products</div></div>
     </div>
   </div>
   <div class="view" id="view-reports">

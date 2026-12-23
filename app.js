@@ -35,7 +35,8 @@ let AppParams = {
   defaultTankSize: 100,
   defaultDailyAcres: 200,
   appName: 'Blue Raven Ag',
-  version: '4.8.2',
+  version: '4.9',
+  defaultAppFee: 14,
   currentSeason: '2027',
   defaultMarkupPct: 15,
   productCategories: ['Herbicide','Fungicide','Insecticide','Adjuvant','Fertilizer','Other'],
@@ -66,6 +67,7 @@ let AppSettings = {
   pilotTargets:     {},     // { PilotID: acresPerDay }
   defaultDailyAcres: 200,   // fallback if pilot has no target set
   apiKey:           '',     // shared key sent with every backend call (set in Settings)
+  startView:        'dashboard', // screen the app opens on
 };
 
 function apiKey() { return encodeURIComponent(AppSettings.apiKey || ''); }
@@ -262,6 +264,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   applyKeyFromLink();   // phone setup: #key=... from the setup QR
   if (!AppSettings.apiKey) showKeyPrompt();
   loadPersistedGDU();   // restore cached GDU results for schedule cards
+  if (AppSettings.startView && AppSettings.startView !== 'dashboard') {
+    if (AppSettings.startView === 'mixcalc') openMixCalc(); else navigateTo(AppSettings.startView);
+  }
   syncData();
 });
 
@@ -300,6 +305,7 @@ function renderView(view) {
     case 'gdu':        renderGDU(); break;
     case 'settings':   renderSettings(); break;
     case 'schedule':   renderSchedule(); break;
+    case 'quote':      renderQuotePage(); break;
   }
 }
 
@@ -394,34 +400,309 @@ function loadFromLocalStorage() {
 }
 
 // ── DASHBOARD ───────────────────────────────────────────────────────────────
+// ── DASHBOARD (v4.9 home screen) ─────────────────────────────────────────────
+function isoDay(d) { return d.toISOString().slice(0, 10); }
+function todayISO() { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }
+function addDaysISO(iso, n) { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return isoDay(d); }
+function money(n) { return '$' + (Math.round((n || 0) * 100) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+function orderAcres(o) { return parseFloat(o.BillableAcres || o.TotalAcres || 0) || 0; }
+function orderFieldsLabel(o) { return DB.orderFields.filter(f => f.OrderID === o.OrderID).map(f => f.FieldName).join(', ') || o.CropType || ''; }
+
 function renderDashboard() {
-  const now = new Date();
-  const thisMonth = now.getMonth();
-  const thisYear  = now.getFullYear();
+  const today = todayISO();
+  const week  = addDaysISO(today, 7);
 
-  const open      = DB.orders.filter(o => o.Status === 'Open').length;
-  const scheduled = DB.orders.filter(o => o.Status === 'Scheduled').length;
-  const completed = DB.orders.filter(o => {
-    if (o.Status !== 'Completed') return false;
-    const d = new Date(o.CompletedDate);
-    return d.getMonth() === thisMonth && d.getFullYear() === thisYear;
-  }).length;
-  const uninvoiced = DB.orders.filter(o => o.Status === 'Completed' && o.Invoiced === 'No').length;
+  // Quick actions
+  const actions = [
+    ['🧪', 'Batch Calc', 'Mix a load', "openMixCalc()"],
+    ['💲', 'Quick Quote', 'Price a mix', "navigateTo('quote')"],
+    ['➕', 'New Order', 'Add a job', "showNewOrderModal()"],
+    ['📅', 'Schedule', 'Plan the week', "navigateTo('schedule')"],
+    ['🌽', 'GDU', 'Fungicide timing', "navigateTo('gdu')"],
+    ['📋', 'Orders', 'All orders', "navigateTo('orders')"],
+  ];
+  const actEl = document.getElementById('dashActions');
+  if (actEl) actEl.innerHTML = actions.map(([i, l, s, fn]) =>
+    `<button class="dash-action" onclick="${fn}"><span class="da-icon">${i}</span><span class="da-label">${l}</span><span class="da-sub">${s}</span></button>`).join('');
 
-  document.getElementById('statOpen').textContent      = open;
-  document.getElementById('statScheduled').textContent = scheduled;
-  document.getElementById('statCompleted').textContent = completed;
-  document.getElementById('statUninvoiced').textContent= uninvoiced;
+  // Favorite mixes → straight into the calc
+  const favEl = document.getElementById('dashFavs');
+  if (favEl) {
+    const favs = sortedTemplates(t => t.Favorite === 'Yes');
+    favEl.innerHTML = favs.length ? '<div class="quick-picks-label">Favorite mixes</div><div class="quick-picks" style="margin-bottom:1rem">' +
+      favs.map(t => quickPickHTML(t, 'fav', `openMixCalc('${t.TemplateID}')`)).join('') + '</div>' : '';
+  }
 
-  // Upcoming: open + scheduled sorted by scheduled date
-  const upcoming = DB.orders
-    .filter(o => o.Status !== 'Completed')
-    .sort((a, b) => new Date(a.ScheduledDate) - new Date(b.ScheduledDate))
-    .slice(0, 8);
+  const active = DB.orders.filter(o => o.Status !== 'Completed');
 
+  // Today & this week
+  const upcoming = active.filter(o => o.ScheduledDate && o.ScheduledDate >= today && o.ScheduledDate <= week)
+    .sort((a, b) => a.ScheduledDate.localeCompare(b.ScheduledDate));
+  const weekEl = document.getElementById('dashWeek');
+  if (weekEl) {
+    if (!upcoming.length) weekEl.innerHTML = '<div class="dash-empty">Nothing scheduled in the next 7 days.</div>';
+    else {
+      let html = '', day = null;
+      upcoming.forEach(o => {
+        if (o.ScheduledDate !== day) {
+          day = o.ScheduledDate;
+          const dayAc = upcoming.filter(x => x.ScheduledDate === day).reduce((s, x) => s + orderAcres(x), 0);
+          html += `<div class="dash-day">${day === today ? 'Today' : fmtDate(day)} · ${dayAc.toFixed(0)} ac</div>`;
+        }
+        const pilot = DB.pilots.find(p => p.PilotID === o.PilotID)?.Name || 'No pilot';
+        const mix = DB.templates.find(t => t.TemplateID === o.TemplateUsed)?.TemplateName || '';
+        html += `<div class="dash-row" onclick="viewOrder('${o.OrderID}')"><div><div>${o.CustomerName}</div><div class="dr-sub">${orderFieldsLabel(o)}${mix ? ' · ' + mix : ''}</div></div><div style="text-align:right"><div>${orderAcres(o).toFixed(1)} ac</div><div class="dr-sub">${pilot}</div></div></div>`;
+      });
+      weekEl.innerHTML = html;
+    }
+  }
+
+  // Needs attention
+  const overdue   = active.filter(o => o.ScheduledDate && o.ScheduledDate < today);
+  const unsched   = active.filter(o => !o.ScheduledDate);
+  const uninv     = DB.orders.filter(o => o.Status === 'Completed' && o.Invoiced !== 'Yes');
+  const inWindow  = (typeof gduResults !== 'undefined' ? gduResults : []).filter(r => {
+    if (!r || r.error || !r.orderId) return false;
+    const o = DB.orders.find(x => x.OrderID === r.orderId);
+    if (!o || o.Status === 'Completed' || o.ScheduledDate) return false;
+    const start = r.vtDate || r.windowStart, end = r.windowEnd;
+    return start && end && String(start).slice(0, 10) <= addDaysISO(today, 7) && String(end).slice(0, 10) >= today;
+  });
+  const items = [
+    [overdue.length, 'Past scheduled date, not completed', "navigateTo('orders')"],
+    [inWindow.length, 'Fungicide window open or opening this week, not scheduled', "navigateTo('gdu')"],
+    [unsched.length, 'Open orders with no scheduled date', "navigateTo('orders')"],
+    [uninv.length, 'Completed, not invoiced', "navigateTo('orders')"],
+  ].filter(x => x[0] > 0);
+  const attEl = document.getElementById('dashAttention');
+  if (attEl) attEl.innerHTML = items.length
+    ? items.map(([n, l, fn]) => `<div class="dash-row" onclick="${fn}"><div>${l}</div><div><span class="dash-pill">${n}</span></div></div>`).join('')
+    : '<div class="dash-empty">All clear.</div>';
+
+  // Season to date (falls back to the latest season with orders)
+  const yearOf = o => String(o.CompletedDate || o.ScheduledDate || o.OrderDate || '').slice(0, 4);
+  let season = String(AppParams.currentSeason || new Date().getFullYear());
+  let sOrders = DB.orders.filter(o => yearOf(o) === season);
+  let note = '';
+  if (!sOrders.length) {
+    const years = [...new Set(DB.orders.map(yearOf).filter(Boolean))].sort();
+    const last = years[years.length - 1];
+    if (last) { note = `No ${season} orders yet — showing ${last}.`; season = last; sOrders = DB.orders.filter(o => yearOf(o) === last); }
+  }
+  const done  = sOrders.filter(o => o.Status === 'Completed');
+  const acres = done.reduce((s, o) => s + orderAcres(o), 0);
+  const billed = done.reduce((s, o) => s + (parseFloat(o.EstimatedTotal) || 0), 0);
+  const chem  = done.reduce((s, o) => s + (parseFloat(o.ChemicalCost) || 0), 0);
+  const byCrop = {};
+  done.forEach(o => { byCrop[o.CropType || 'Other'] = (byCrop[o.CropType || 'Other'] || 0) + orderAcres(o); });
+  const titleEl = document.getElementById('dashSeasonTitle');
+  if (titleEl) titleEl.textContent = season + ' season to date';
+  const sEl = document.getElementById('dashSeason');
+  if (sEl) sEl.innerHTML = (note ? `<div class="dash-empty" style="margin-bottom:0.4rem">${note}</div>` : '') + `
+    <div class="season-stats">
+      <div class="season-stat"><div class="ss-val">${acres.toLocaleString('en-US', { maximumFractionDigits: 0 })}</div><div class="ss-lbl">Acres sprayed</div></div>
+      <div class="season-stat"><div class="ss-val">${done.length}</div><div class="ss-lbl">Jobs completed</div></div>
+      <div class="season-stat"><div class="ss-val">${money(billed)}</div><div class="ss-lbl">Billed (est.)</div></div>
+      <div class="season-stat"><div class="ss-val">${money(chem)}</div><div class="ss-lbl">Chem supplied</div></div>
+      ${Object.entries(byCrop).sort((a, b) => b[1] - a[1]).map(([c, a]) => `<div class="season-stat"><div class="ss-val">${a.toFixed(0)}</div><div class="ss-lbl">${c} ac</div></div>`).join('')}
+    </div>`;
+
+  // Upcoming list (all open/scheduled)
+  const list = active.sort((a, b) => (a.ScheduledDate || '9999').localeCompare(b.ScheduledDate || '9999')).slice(0, 8);
   document.getElementById('dashOrders').innerHTML =
-    upcoming.length ? upcoming.map(orderCardHTML).join('') :
-    '<div class="empty-state">No upcoming orders</div>';
+    list.length ? list.map(orderCardHTML).join('') : '<div class="empty-state">No upcoming orders</div>';
+}
+
+function openMixCalc(tmplId) {
+  navigateTo('calculator');
+  switchCalcTab('mix', document.querySelectorAll('.calc-tab')[1]);
+  if (tmplId) pickMix(tmplId);
+}
+
+// ── QUICK QUOTE (v4.9) — nothing is saved ───────────────────────────────────
+let quoteLines = [];   // [{ProductID, rate, unit, by}]
+let quoteInit = false;
+
+function renderQuotePage() {
+  if (!quoteInit) {
+    document.getElementById('qAppFee').value = AppParams.defaultAppFee ?? 14;
+    document.getElementById('qSprayRate').value = AppSettings.defaultSprayRate || 2;
+    quoteInit = true;
+  }
+  fillQuoteTemplates();
+  renderQuoteLines();
+  renderQuote();
+}
+
+function fillQuoteTemplates() {
+  const sel = document.getElementById('qTemplate');
+  if (!sel) return;
+  const q = (document.getElementById('qTmplSearch')?.value || '').toLowerCase();
+  const list = sortedTemplates(t => !q || (t.TemplateName || '').toLowerCase().includes(q) ||
+    DB.templateProds.some(p => p.TemplateID === t.TemplateID && (p.ProductName || '').toLowerCase().includes(q)));
+  const prev = sel.value;
+  sel.innerHTML = '<option value="">— Select template —</option>' + templateOptionsHTML(list, true);
+  if (prev) sel.value = prev;
+  if (q && list.length === 1) sel.value = list[0].TemplateID;
+}
+
+function loadQuoteTemplate() {
+  const id = document.getElementById('qTemplate').value;
+  const t = DB.templates.find(x => x.TemplateID === id);
+  if (!t) { showToast('Pick a template first', 'error'); return; }
+  const sr = parseFloat(t.SprayRate) || AppSettings.defaultSprayRate || 2;
+  document.getElementById('qSprayRate').value = sr;
+  quoteLines = DB.templateProds.filter(p => p.TemplateID === id).map(p => ({
+    ProductID: p.ProductID,
+    rate: Math.round(templateLineRatePerAcre(p, sr) * 1000) / 1000,
+    unit: p.Unit, by: p.SuppliedBy || 'Me',
+    per100: isPer100(p) ? parseFloat(p.RatePerAcre) || 0 : null,
+  }));
+  if (!(document.getElementById('qField').value || '').trim()) document.getElementById('qField').placeholder = t.TemplateName;
+  renderQuoteLines(); renderQuote();
+}
+
+function onQuoteSprayRate() {
+  const sr = parseFloat(document.getElementById('qSprayRate')?.value) || 0;
+  quoteLines.forEach(l => { if (l.per100 != null) l.rate = Math.round(l.per100 * sr / 100 * 1000) / 1000; });
+  renderQuoteLines(); renderQuote();
+}
+
+function addQuoteLine() {
+  quoteLines.push({ ProductID: '', rate: '', unit: 'fl oz', by: 'Me' });
+  renderQuoteLines(); renderQuote();
+}
+
+function renderQuoteLines() {
+  const el = document.getElementById('qLines');
+  if (!el) return;
+  const prods = [...DB.products].filter(p => p.Active !== 'No').sort((a, b) => (a.ProductName || '').localeCompare(b.ProductName || ''));
+  const units = ['fl oz', 'pt', 'qt', 'gal', 'lb', 'oz (wt)'];
+  el.innerHTML = quoteLines.map((l, i) => `
+    <div class="q-line">
+      <div class="q-prod"><label class="form-label">Product</label>
+        <select class="form-input" onchange="setQuoteLine(${i},'ProductID',this.value)">
+          <option value="">— Product —</option>
+          ${prods.map(p => `<option value="${p.ProductID}" ${p.ProductID === l.ProductID ? 'selected' : ''}>${p.ProductName}</option>`).join('')}
+        </select></div>
+      <div><label class="form-label">Rate/ac</label><input class="form-input" type="number" step="0.01" value="${l.rate}" oninput="setQuoteLine(${i},'rate',this.value,true)"></div>
+      <div><label class="form-label">Unit</label><select class="form-input" onchange="setQuoteLine(${i},'unit',this.value)">${units.map(u => `<option ${u === l.unit ? 'selected' : ''}>${u}</option>`).join('')}</select></div>
+      <div><label class="form-label">Supplied by</label><select class="form-input" onchange="setQuoteLine(${i},'by',this.value)"><option ${l.by !== 'Customer' ? 'selected' : ''}>Me</option><option ${l.by === 'Customer' ? 'selected' : ''}>Customer</option></select></div>
+      <button class="chem-line-remove" onclick="quoteLines.splice(${i},1);renderQuoteLines();renderQuote()" title="Remove">×</button>
+    </div>`).join('') || '<div class="dash-empty">No products yet — load a template or add one.</div>';
+}
+
+function setQuoteLine(i, k, v, noRerender) {
+  if (!quoteLines[i]) return;
+  quoteLines[i][k] = v;
+  if (k === 'rate' || k === 'unit') quoteLines[i].per100 = null;
+  if (k === 'ProductID') { const p = DB.products.find(x => x.ProductID === v); if (p) quoteLines[i].unit = unitFamily(p.Unit) === 'dry' ? (p.Unit === 'oz' ? 'oz (wt)' : p.Unit) : 'fl oz'; }
+  if (!noRerender) renderQuoteLines();
+  renderQuote();
+}
+
+function quoteCalc() {
+  const acres = parseFloat(document.getElementById('qAcres')?.value || 0) || 0;
+  const fee   = parseFloat(document.getElementById('qAppFee')?.value || 0) || 0;
+  const lines = quoteLines.map(l => {
+    const p = DB.products.find(x => x.ProductID === l.ProductID);
+    const rate = parseFloat(l.rate) || 0;
+    const qty = p ? toBaseUnits(rate, l.unit, p.Unit) : 0;
+    const sell = p && l.by !== 'Customer' ? qty * (parseFloat(p.CostPerUnit) || 0) : 0;
+    const baseUnit = p ? (parseFloat(p.BaseCostPerUnit) || (parseFloat(p.CostPerUnit) || 0) / (1 + (parseFloat(AppParams.defaultMarkupPct) || 0) / 100)) : 0;
+    const base = p && l.by !== 'Customer' ? qty * baseUnit : 0;
+    return { l, p, rate, sellPerAc: sell, basePerAc: base };
+  }).filter(x => x.p && x.rate > 0);
+  const chemPerAc = lines.reduce((s, x) => s + x.sellPerAc, 0);
+  const basePerAc = lines.reduce((s, x) => s + x.basePerAc, 0);
+  return { acres, fee, lines, chemPerAc, basePerAc, totalPerAc: chemPerAc + fee, total: (chemPerAc + fee) * acres };
+}
+
+function fmtRate(r, u) { return `${Math.round(r * 100) / 100}${u === 'fl oz' ? 'oz' : ' ' + u}`; }
+
+function quoteDescription(q) {
+  const prods = q.lines.map(x => `${fmtRate(x.rate, x.l.unit)} ${(x.p.ProductName || '').replace(/^Gen /, '')}${x.l.by === 'Customer' ? ' (customer supplied)' : ''}`);
+  return 'Application' + (prods.length ? ' + ' + prods.join(', ') : '');
+}
+
+function renderQuote() {
+  const el = document.getElementById('qResults');
+  if (!el) return;
+  const q = quoteCalc();
+  if (!q.lines.length && !q.fee) { el.innerHTML = '<div class="calc-empty">Enter acres and add products</div>'; return; }
+  const rows = q.lines.map(x => `<tr><td>${x.p.ProductName}${x.l.by === 'Customer' ? '<span class="cust-tag">CUSTOMER</span>' : ''}<div class="dr-sub" style="font-size:0.72rem;color:var(--text-sub)">${fmtRate(x.rate, x.l.unit)}/ac</div></td><td>${money(x.sellPerAc)}</td><td>${q.acres ? money(x.sellPerAc * q.acres) : '—'}</td></tr>`).join('');
+  el.innerHTML = `
+    <div style="text-align:center;margin-bottom:0.75rem">
+      <div class="q-big">${money(q.totalPerAc)}<span style="font-size:0.9rem;color:var(--text-sub)"> /ac</span></div>
+      <div style="font-size:0.95rem">${q.acres ? money(q.total) + ' for ' + q.acres + ' ac' : 'Enter acres for a field total'}</div>
+    </div>
+    <table class="q-table">
+      <thead><tr><th>Item</th><th>$/ac</th><th>Total</th></tr></thead>
+      <tbody>
+        <tr><td>Application</td><td>${money(q.fee)}</td><td>${q.acres ? money(q.fee * q.acres) : '—'}</td></tr>
+        ${rows}
+        <tr class="q-total-row"><td>Total</td><td>${money(q.totalPerAc)}</td><td>${q.acres ? money(q.total) : '—'}</td></tr>
+      </tbody>
+    </table>
+    <div style="font-size:0.78rem;margin-top:0.6rem;color:var(--text-sub)">Invoice line: <em>${quoteDescription(q)}</em></div>
+    <div class="q-margin">Your chem cost ${money(q.basePerAc)}/ac · chem margin ${money(q.chemPerAc - q.basePerAc)}/ac${q.acres ? ' (' + money((q.chemPerAc - q.basePerAc) * q.acres) + ')' : ''} — not shown on the printout</div>`;
+}
+
+function quoteText() {
+  const q = quoteCalc();
+  const cust = document.getElementById('qCustomer').value.trim();
+  const field = document.getElementById('qField').value.trim();
+  const lines = [
+    'Blue Raven Ag — Spray Quote' + (cust ? ' for ' + cust : ''),
+    field ? 'Field: ' + field : '',
+    q.acres ? 'Acres: ' + q.acres : '',
+    '',
+    'Application: ' + money(q.fee) + '/ac',
+    ...q.lines.map(x => `${x.p.ProductName} ${fmtRate(x.rate, x.l.unit)}/ac: ${x.l.by === 'Customer' ? 'customer supplied' : money(x.sellPerAc) + '/ac'}`),
+    '',
+    'Total: ' + money(q.totalPerAc) + '/ac' + (q.acres ? ' — ' + money(q.total) + ' for ' + q.acres + ' ac' : ''),
+  ].filter((x, i, a) => x !== '' || (a[i - 1] !== '' && i > 0));
+  return lines.join('\n');
+}
+
+function copyQuoteText() {
+  const t = quoteText();
+  (navigator.clipboard?.writeText(t) || Promise.reject()).then(() => showToast('Quote copied', 'success'))
+    .catch(() => { prompt('Copy the quote:', t); });
+}
+
+function printQuote() {
+  const q = quoteCalc();
+  if (!q.lines.length && !q.fee) { showToast('Nothing to print yet', 'error'); return; }
+  const cust = document.getElementById('qCustomer').value.trim();
+  const field = document.getElementById('qField').value.trim();
+  const esc = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const rows = q.lines.map(x => `<tr><td>${esc(x.p.ProductName)} — ${fmtRate(x.rate, x.l.unit)}/ac${x.l.by === 'Customer' ? ' (customer supplied)' : ''}</td><td>${money(x.sellPerAc)}</td><td>${q.acres ? money(x.sellPerAc * q.acres) : ''}</td></tr>`).join('');
+  const w = window.open('', '_blank');
+  if (!w) { showToast('Allow pop-ups to print', 'error'); return; }
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Quote</title><style>
+    body{font-family:Arial,sans-serif;color:#111;max-width:720px;margin:32px auto;padding:0 16px}
+    h1{margin:0;font-size:28px} .sub{color:#555;margin:4px 0 20px}
+    table{width:100%;border-collapse:collapse;margin-top:12px} th,td{padding:8px 6px;border-bottom:1px solid #ddd;text-align:right}
+    th:first-child,td:first-child{text-align:left} th{background:#0414e6;color:#fff} .tot td{font-weight:bold;border-bottom:none;font-size:16px}
+    .note{font-size:12px;color:#555;margin-top:20px}</style></head><body>
+    <h1>Blue Raven Ag LLC</h1><div class="sub">Spray quote · ${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}</div>
+    ${cust ? `<div><strong>For:</strong> ${esc(cust)}</div>` : ''}${field ? `<div><strong>Field:</strong> ${esc(field)}</div>` : ''}${q.acres ? `<div><strong>Acres:</strong> ${q.acres}</div>` : ''}
+    <table><thead><tr><th>Item</th><th>$/acre</th><th>Total</th></tr></thead><tbody>
+    <tr><td>Drone application</td><td>${money(q.fee)}</td><td>${q.acres ? money(q.fee * q.acres) : ''}</td></tr>${rows}
+    <tr class="tot"><td>Total</td><td>${money(q.totalPerAc)}</td><td>${q.acres ? money(q.total) : ''}</td></tr></tbody></table>
+    <div class="note">Prices are estimates based on current product pricing and may change. Products marked customer supplied are not included in the price.</div>
+    <script>window.onload=()=>window.print()<\/script></body></html>`);
+  w.document.close();
+}
+
+function resetQuote() {
+  quoteLines = [];
+  ['qCustomer', 'qField', 'qAcres', 'qTmplSearch'].forEach(id => { const e = document.getElementById(id); if (e) e.value = ''; });
+  document.getElementById('qAppFee').value = AppParams.defaultAppFee ?? 14;
+  document.getElementById('qSprayRate').value = AppSettings.defaultSprayRate || 2;
+  document.getElementById('qTemplate').value = '';
+  renderQuoteLines(); renderQuote();
 }
 
 // ── ORDERS LIST ─────────────────────────────────────────────────────────────
@@ -1941,7 +2222,9 @@ function fmtAmt(amount, unit) {
 
 // ── BATCH CALCULATOR ─────────────────────────────────────────────────────────
 function renderCalculator() {
-  switchCalcTab('orders', document.querySelector('.calc-tab'));
+  const tab = lsGet('br_calc_tab', 'mix');
+  const tabs = document.querySelectorAll('.calc-tab');
+  switchCalcTab(tab, tab === 'mix' ? tabs[1] : tabs[0]);
 }
 
 function switchCalcTab(tab, el) {
@@ -1949,6 +2232,7 @@ function switchCalcTab(tab, el) {
   document.querySelectorAll('#view-calculator .tab-content').forEach(t => t.classList.remove('active'));
   if (el) el.classList.add('active');
   document.getElementById('calcTab-' + tab).classList.add('active');
+  lsSet('br_calc_tab', tab);
   if (tab === 'orders') renderOrderCalc();
   else                  renderMixCalc();
 }
@@ -2102,12 +2386,15 @@ function renderMixCalc() {
           ).join('')}
         </div>
         <input class="filter-input" type="text" id="mixCalcSearch" placeholder="Search template or product name..." style="width:100%;margin-bottom:0.4rem;font-size:0.82rem" oninput="populateMixCalcTemplates()">`;
-      tmplSel.parentNode.insertBefore(filterWrap, tmplSel);
+      const row = document.getElementById('mixTmplRow') || tmplSel;
+      row.parentNode.insertBefore(filterWrap, row);
     }
     populateMixCalcTemplates();
   }
-  runMixCalc();
+  if (!_mixRestored) { _mixRestored = true; restoreMixState(); }
+  else { updateMixStar(); renderMixQuickPicks(); runMixCalc(); }
 }
+let _mixRestored = false;
 
 function populateMixCalcTemplates(cropFilter) {
   const tmplSel = document.getElementById('mixCalcTemplate');
@@ -2132,6 +2419,7 @@ function populateMixCalcTemplates(cropFilter) {
   });
   tmplSel.innerHTML = '<option value="">— Select template —</option>' + templateOptionsHTML(list, true);
   if (prev) tmplSel.value = prev;
+  if (searchText && list.length === 1 && tmplSel.value !== list[0].TemplateID) { tmplSel.value = list[0].TemplateID; onMixCalcTemplateChange(); }
 }
 
 function filterMixCalcTemplates(crop, btn) {
@@ -2177,31 +2465,80 @@ function onMixCalcTemplateChange() {
   const tmpl   = DB.templates.find(t => t.TemplateID === tmplId);
   const rate   = (parseFloat(tmpl?.SprayRate) || AppSettings.defaultSprayRate || 2);
   const rateEl = document.getElementById('mixCalcSprayRateDisplay');
-  if (rateEl) rateEl.textContent = rate + ' gal/ac';
+  if (rateEl) rateEl.textContent = tmpl ? rate + ' gal/ac' : '—';
   // Populate back-calc product dropdown
   const backSel = document.getElementById('mixBackProduct');
-  if (backSel && tmplId) {
-    const prods = DB.templateProds.filter(p => p.TemplateID === tmplId);
+  if (backSel) {
+    const prods = tmplId ? DB.templateProds.filter(p => p.TemplateID === tmplId) : [];
     backSel.innerHTML = '<option value="">— Pick product —</option>' +
       prods.map(p => `<option value="${p.LineID}" data-rate="${templateLineRatePerAcre(p, rate)}" data-unit="${p.Unit}">${p.ProductName} (${rateLabel(p)})</option>`).join('');
     document.getElementById('mixBackAmount').value = '';
-    document.getElementById('mixBackUnit').textContent = '—';
+    fillBackUnitOptions('');
   }
+  if (tmplId) addMixRecent(tmplId);
+  updateMixStar();
+  renderMixQuickPicks();
   // Recalc from whichever was last changed
   if (mixCalcLastChanged === 'acres') onMixCalcAcresInput();
   else onMixCalcGalInput();
+}
+
+// ── v4.9 back-calc units ──────────────────────────────────────────────────────
+const DRY_TO_OZWT = { 'lb': 16, 'lbs': 16, 'oz (wt)': 1, 'oz wt': 1 };
+function unitFamily(u) {
+  const x = (u || '').toLowerCase().trim();
+  if (LIQUID_TO_FLOZ[x] !== undefined) return 'liquid';
+  if (DRY_TO_OZWT[x] !== undefined) return 'dry';
+  return 'other';
+}
+function convertAmount(amount, from, to) {
+  const f = (from || '').toLowerCase().trim(), t = (to || '').toLowerCase().trim();
+  if (f === t) return amount;
+  if (LIQUID_TO_FLOZ[f] !== undefined && LIQUID_TO_FLOZ[t] !== undefined) return amount * LIQUID_TO_FLOZ[f] / LIQUID_TO_FLOZ[t];
+  if (DRY_TO_OZWT[f] !== undefined && DRY_TO_OZWT[t] !== undefined) return amount * DRY_TO_OZWT[f] / DRY_TO_OZWT[t];
+  return amount;
+}
+function fillBackUnitOptions(lineUnit, keep) {
+  const sel = document.getElementById('mixBackUnit');
+  const jugs = document.getElementById('mixJugButtons');
+  if (!sel) return;
+  const fam = unitFamily(lineUnit);
+  const opts = fam === 'liquid' ? ['gal', 'qt', 'pt', 'fl oz'] : fam === 'dry' ? ['lb', 'oz (wt)'] : (lineUnit ? [lineUnit] : ['—']);
+  const prev = keep || sel.value;
+  sel.innerHTML = opts.map(u => `<option value="${u}">${u}</option>`).join('');
+  sel.value = opts.includes(prev) ? prev : opts[0];
+  if (!jugs) return;
+  if (!lineUnit) { jugs.innerHTML = ''; return; }
+  const line = DB.templateProds.find(p => p.LineID === document.getElementById('mixBackProduct')?.value);
+  const prod = line ? DB.products.find(p => p.ProductID === line.ProductID) : null;
+  const sizes = fam === 'liquid' ? [1, 2.5, 30] : fam === 'dry' ? [1, 5, 10] : [];
+  const pkg = parseFloat(prod?.PackageSize);
+  if (pkg && !sizes.includes(pkg)) sizes.unshift(pkg);
+  const u = fam === 'liquid' ? 'gal' : 'lb';
+  jugs.innerHTML = sizes.length ? '<span style="font-size:0.72rem;color:var(--text-sub);align-self:center">Full container:</span>' +
+    sizes.map(z => `<button class="quick-pick" onclick="setBackAmount(${z},'${u}')">${z} ${u}${z === pkg ? ' (jug)' : ''}</button>`).join('') : '';
+}
+function setBackAmount(amount, unit) {
+  document.getElementById('mixBackAmount').value = amount;
+  const sel = document.getElementById('mixBackUnit');
+  if (sel) sel.value = unit;
+  onMixBackCalcInput();
 }
 
 function onMixBackCalcInput() {
   const sel    = document.getElementById('mixBackProduct');
   const opt    = sel?.selectedOptions[0];
   const rate   = parseFloat(opt?.dataset.rate || 0);
-  const unit   = opt?.dataset.unit || '—';
-  const amt    = parseFloat(document.getElementById('mixBackAmount')?.value || 0);
-  const unitEl = document.getElementById('mixBackUnit');
-  if (unitEl) unitEl.textContent = unit || '—';
-  if (!rate || !amt) { runMixCalc(); return; }
-  // Back-calc: if rate = R units/ac and we want T total units → acres = T/R
+  const lineUnit = opt?.dataset.unit || '';
+  const unitSel = document.getElementById('mixBackUnit');
+  if (unitSel && unitSel.dataset.line !== (sel?.value || '')) {
+    unitSel.dataset.line = sel?.value || '';
+    fillBackUnitOptions(lineUnit);
+  }
+  const amtIn  = parseFloat(document.getElementById('mixBackAmount')?.value || 0);
+  if (!rate || !amtIn) { runMixCalc(); return; }
+  // Convert the entered amount into the template line's unit, then acres = total / rate
+  const amt     = convertAmount(amtIn, unitSel?.value || lineUnit, lineUnit);
   const acres   = amt / rate;
   const tmplId  = document.getElementById('mixCalcTemplate')?.value;
   const tmpl    = DB.templates.find(t => t.TemplateID === tmplId);
@@ -2215,11 +2552,21 @@ function onMixBackCalcInput() {
   runMixCalc();
 }
 
+// Suggested mixing order: dry products, then liquids, then adjuvants (always follow the label)
+function mixOrderRank(line) {
+  const prod = DB.products.find(p => p.ProductID === line.ProductID);
+  if (prod?.Category === 'Adjuvant') return 2;
+  if (unitFamily(line.Unit) === 'dry' || prod?.Formulation === 'Dry') return 0;
+  return 1;
+}
+const _mixDone = new Set();
+
 function runMixCalc() {
   const resultsEl = document.getElementById('mixCalcResults');
   if (!resultsEl) return;
+  saveMixState();
   const tmplId   = document.getElementById('mixCalcTemplate')?.value;
-  if (!tmplId) { resultsEl.innerHTML = '<div class="calc-empty">Select a mix template above</div>'; return; }
+  if (!tmplId) { resultsEl.innerHTML = '<div class="calc-empty">Pick a mix above</div>'; return; }
 
   const tmpl     = DB.templates.find(t => t.TemplateID === tmplId);
   const galPerAc = (parseFloat(tmpl?.SprayRate) || AppSettings.defaultSprayRate || 2);
@@ -2227,40 +2574,42 @@ function runMixCalc() {
   const totalAc  = parseFloat(document.getElementById('mixCalcAcres')?.value || 0);
   const tankSize = parseFloat(document.getElementById('mixCalcTankSize')?.value || 0);
 
-  const prods = DB.templateProds.filter(p => p.TemplateID === tmplId);
+  const prods = DB.templateProds.filter(p => p.TemplateID === tmplId)
+    .map((p, i) => ({ p, i })).sort((a, b) => mixOrderRank(a.p) - mixOrderRank(b.p) || a.i - b.i).map(x => x.p);
   if (!prods.length) { resultsEl.innerHTML = '<div class="calc-empty">No chemicals in this template</div>'; return; }
 
-  // gallons and acres stay in sync via the input handlers
-  // Use whichever is available
   const gallons = totalGal > 0 ? totalGal : (totalAc > 0 ? totalAc * galPerAc : 0);
   const acres   = gallons > 0 && galPerAc > 0 ? gallons / galPerAc : totalAc;
   if (!gallons && !acres) {
-    resultsEl.innerHTML = '<div class="calc-empty">Enter acres or total gallons to calculate</div>';
+    resultsEl.innerHTML = '<div class="calc-empty">Enter acres, gallons, or a container amount</div>';
     return;
   }
 
-  // Tank size is informational only — doesn't override gallons or acres
   const loads      = tankSize > 0 ? Math.ceil(gallons / tankSize) : 1;
   const galPerLoad = loads > 0 && gallons > 0 ? gallons / loads : gallons;
+  const perLoadMode = tankSize > 0 && loads > 1;
+  const chemPerLoad = prods.reduce((s, p) => s + (unitFamily(p.Unit) === 'liquid' ? toBaseUnits(templateLineRatePerAcre(p, galPerAc) * acres / loads, p.Unit, 'gal') : 0), 0);
 
   const rows = prods.map(p => {
     const rate       = templateLineRatePerAcre(p, galPerAc);
     const totalAmt   = rate * acres;
     const perLoadAmt = loads > 0 ? totalAmt / loads : totalAmt;
-    const totalDisp  = fmtAmt(totalAmt, p.Unit);
-    const perDisp    = fmtAmt(perLoadAmt, p.Unit);
-    return `<div class="calc-result-item">
-      <div class="calc-product-name">${p.ProductName}</div>
-      <div class="calc-product-qty">${totalDisp} total</div>
-      <div class="calc-product-detail">
-        <span>${perDisp}/load · ${rateLabel(p)}</span>
-        <span style="color:var(--text-sub);font-size:0.75rem">${p.SuppliedBy === 'Customer' ? 'By customer' : ''}</span>
+    const big        = fmtAmt(perLoadMode ? perLoadAmt : totalAmt, p.Unit);
+    const cust       = p.SuppliedBy === 'Customer';
+    const done       = _mixDone.has(tmplId + '|' + p.LineID);
+    return `<div class="mix-line ${done ? 'done' : ''}">
+      <input type="checkbox" class="mix-check" ${done ? 'checked' : ''} onchange="toggleMixDone('${tmplId}','${p.LineID}', this)" aria-label="Added ${p.ProductName}">
+      <div class="mix-line-body">
+        <div class="mix-line-name">${p.ProductName}${cust ? '<span class="cust-tag">CUSTOMER SUPPLIED</span>' : ''}</div>
+        <div class="mix-line-big">${big}${perLoadMode ? ' <span style="font-size:0.8rem;color:var(--text-sub)">per load</span>' : ''}</div>
+        <div class="mix-line-sub">${perLoadMode ? fmtAmt(totalAmt, p.Unit) + ' total · ' : ''}${rateLabel(p)}</div>
       </div>
     </div>`;
   }).join('');
 
   const loadsDisp    = tankSize > 0 ? loads : '—';
   const galLoadDisp  = tankSize > 0 ? galPerLoad.toFixed(0) : '—';
+  const waterDisp    = tankSize > 0 ? Math.max(0, galPerLoad - chemPerLoad).toFixed(0) : Math.max(0, gallons - chemPerLoad * loads).toFixed(0);
 
   resultsEl.innerHTML = `
     <div class="calc-summary-row">
@@ -2269,13 +2618,132 @@ function runMixCalc() {
       <div class="calc-summary-item accent"><div class="calc-summary-val">${loadsDisp}</div><div class="calc-summary-lbl">Loads</div></div>
       <div class="calc-summary-item"><div class="calc-summary-val">${galLoadDisp}</div><div class="calc-summary-lbl">Gal/Load</div></div>
     </div>
-    <div style="font-size:0.75rem;color:var(--text-sub);margin-bottom:0.75rem">
-      Spray rate: ${galPerAc} gal/ac (from template)${tankSize > 0 ? ' · ' + tankSize + ' gal tank' : ''}
+    <div style="font-size:0.75rem;color:var(--text-sub);margin-bottom:0.25rem">
+      ${tmpl?.TemplateName || ''} · ${galPerAc} gal/ac${tankSize > 0 ? ' · ' + tankSize + ' gal tank' : ''} · ~${waterDisp} gal water${tankSize > 0 ? ' per load' : ''}
     </div>
+    <div class="mix-order-note">Listed in a suggested mixing order (dry → liquid → adjuvants). Always follow label directions. Tick each product as you add it.</div>
     ${rows}`;
 }
 
+function toggleMixDone(tmplId, lineId, el) {
+  const k = tmplId + '|' + lineId;
+  if (el.checked) _mixDone.add(k); else _mixDone.delete(k);
+  el.closest('.mix-line')?.classList.toggle('done', el.checked);
+}
 
+// ── v4.9 favorites, recents, remembered state ────────────────────────────────
+function lsGet(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }
+function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+
+function addMixRecent(tmplId) {
+  const r = lsGet('br_mix_recents', []).filter(x => x !== tmplId);
+  r.unshift(tmplId);
+  lsSet('br_mix_recents', r.slice(0, 6));
+}
+
+function quickPickHTML(t, cls, onclick) {
+  const short = (t.TemplateName || '').length > 42 ? t.TemplateName.slice(0, 40) + '…' : t.TemplateName;
+  return `<button class="quick-pick ${cls}" title="${(t.TemplateName || '').replace(/"/g, '&quot;')}" onclick="${onclick}">${cls.includes('fav') ? '★ ' : ''}${short}</button>`;
+}
+
+function renderMixQuickPicks() {
+  const el = document.getElementById('mixQuickPicks');
+  if (!el) return;
+  const cur  = document.getElementById('mixCalcTemplate')?.value;
+  const favs = sortedTemplates(t => t.Favorite === 'Yes');
+  const recents = lsGet('br_mix_recents', [])
+    .map(id => DB.templates.find(t => t.TemplateID === id && t.Active === 'Yes'))
+    .filter(t => t && t.Favorite !== 'Yes').slice(0, 5);
+  let html = '';
+  if (favs.length) html += '<div class="quick-picks-label">Favorites</div><div class="quick-picks">' +
+    favs.map(t => quickPickHTML(t, 'fav' + (t.TemplateID === cur ? ' active' : ''), `pickMix('${t.TemplateID}')`)).join('') + '</div>';
+  if (recents.length) html += '<div class="quick-picks-label">Recent</div><div class="quick-picks">' +
+    recents.map(t => quickPickHTML(t, t.TemplateID === cur ? 'active' : '', `pickMix('${t.TemplateID}')`)).join('') + '</div>';
+  if (!html) html = '<div class="mix-order-note">Tip: tap ☆ next to a mix to add it to your favorites here.</div>';
+  el.innerHTML = html;
+}
+
+function pickMix(tmplId) {
+  const sel = document.getElementById('mixCalcTemplate');
+  if (!sel) return;
+  if (![...sel.options].some(o => o.value === tmplId)) {
+    // Clear filters so the mix is in the list
+    const search = document.getElementById('mixCalcSearch'); if (search) search.value = '';
+    document.querySelectorAll('.mix-crop-chip').forEach(b => b.classList.toggle('active', b.textContent === 'All'));
+    populateMixCalcTemplates('All');
+  }
+  sel.value = tmplId;
+  onMixCalcTemplateChange();
+  if (window.innerWidth <= 768 && document.getElementById('mixCalcAcres')?.value) {
+    setTimeout(() => document.getElementById('mixCalcResults')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 150);
+  }
+}
+
+function updateMixStar() {
+  const btn = document.getElementById('mixStarBtn');
+  const t = DB.templates.find(x => x.TemplateID === document.getElementById('mixCalcTemplate')?.value);
+  if (!btn) return;
+  btn.disabled = !t;
+  const on = t?.Favorite === 'Yes';
+  btn.textContent = on ? '★' : '☆';
+  btn.classList.toggle('on', on);
+  btn.title = on ? 'Remove from favorites' : 'Add to favorites';
+}
+
+async function toggleMixFavorite() {
+  const id = document.getElementById('mixCalcTemplate')?.value;
+  const t  = DB.templates.find(x => x.TemplateID === id);
+  if (!t) return;
+  const newVal = t.Favorite === 'Yes' ? '' : 'Yes';
+  const btn = document.getElementById('mixStarBtn'); if (btn) btn.disabled = true;
+  try {
+    await writeRow('templates', { TemplateID: t.TemplateID, Favorite: newVal });
+  } catch (e) {
+    showToast('Could not save favorite — check connection', 'error');
+    if (btn) btn.disabled = false;
+    return;
+  }
+  t.Favorite = newVal;
+  saveToLocalStorage();
+  populateMixCalcTemplates();
+  document.getElementById('mixCalcTemplate').value = id;
+  updateMixStar();
+  renderMixQuickPicks();
+  showToast(newVal ? 'Added to favorites' : 'Removed from favorites', 'success');
+}
+
+function saveMixState() {
+  const g = id => document.getElementById(id)?.value || '';
+  lsSet('br_mix_state', {
+    tmpl: g('mixCalcTemplate'), acres: g('mixCalcAcres'), gal: g('mixCalcTotalGal'), tank: g('mixCalcTankSize'),
+    last: mixCalcLastChanged, backLine: g('mixBackProduct'), backAmt: g('mixBackAmount'), backUnit: g('mixBackUnit'),
+  });
+}
+
+function restoreMixState() {
+  const st = lsGet('br_mix_state', null);
+  if (!st) return;
+  const sel = document.getElementById('mixCalcTemplate');
+  if (st.tmpl && DB.templates.some(t => t.TemplateID === st.tmpl)) {
+    if (![...sel.options].some(o => o.value === st.tmpl)) populateMixCalcTemplates('All');
+    sel.value = st.tmpl;
+  }
+  const set = (id, v) => { const e = document.getElementById(id); if (e && v !== undefined) e.value = v; };
+  mixCalcLastChanged = st.last || 'acres';
+  set('mixCalcTankSize', st.tank);
+  onMixCalcTemplateChange();           // fills back-calc list
+  set('mixCalcAcres', st.acres); set('mixCalcTotalGal', st.gal);
+  if (st.backLine) {
+    set('mixBackProduct', st.backLine);
+    const opt = document.getElementById('mixBackProduct')?.selectedOptions[0];
+    document.getElementById('mixBackUnit').dataset.line = st.backLine;
+    fillBackUnitOptions(opt?.dataset.unit || '', st.backUnit);
+    set('mixBackAmount', st.backAmt);
+  }
+  updateMixStar();
+  renderMixQuickPicks();
+  runMixCalc();
+}
 
 // ── SETTINGS ──────────────────────────────────────────────────────────────────
 function renderSettings() {
@@ -2295,6 +2763,12 @@ function renderSettings() {
     </div>
     <div class="detail-card" style="margin-bottom:1rem">
       <div class="detail-section-title">App Defaults</div>
+      <div class="detail-row">
+        <span>Open the app on</span>
+        <select class="form-input" style="width:180px" id="setStartView" onchange="saveSettingsUI()">
+          ${[['dashboard','Home (Dashboard)'],['mixcalc','Batch Calc — Mix'],['quote','Quick Quote'],['orders','Orders'],['schedule','Schedule']].map(([v,l]) => `<option value="${v}" ${(AppSettings.startView||'dashboard')===v?'selected':''}>${l}</option>`).join('')}
+        </select>
+      </div>
       <div class="detail-row">
         <span>Default Spray Rate (gal/ac)</span>
         <input class="form-input" type="number" step="0.1" style="width:90px;text-align:right"
@@ -2359,6 +2833,8 @@ function saveSettingsUI() {
   const rate = parseFloat(document.getElementById('setSprayRate')?.value);
   const tank = parseFloat(document.getElementById('setTankSize')?.value);
   const crops = (document.getElementById('setCropList')?.value || '').split('\n').map(s => s.trim()).filter(Boolean);
+  const svEl = document.getElementById('setStartView');
+  if (svEl) AppSettings.startView = svEl.value;
   const keyEl = document.getElementById('setApiKey');
   if (keyEl) AppSettings.apiKey = keyEl.value.trim();
   if (!isNaN(rate)) AppSettings.defaultSprayRate = rate;
