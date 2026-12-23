@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="style.css?v=4.9.1">
+<link rel="stylesheet" href="style.css?v=4.9.2">
 </head>
 <body>
 
@@ -470,7 +470,10 @@
       </div>
     </div>
 
-    <div class="report-filter-group" style="margin-left:auto;display:flex;gap:0.5rem;align-items:flex-end">
+    <div class="report-actions">
+      <label class="filter-check" title="Show application, chemical and total dollars on customer reports"><input type="checkbox" id="reportPrices" checked onchange="onReportPricesChange()"> Show prices</label>
+      <select class="form-input" id="reportSeason" style="width:auto" title="Season for the season summary"></select>
+      <button class="btn-secondary" onclick="printSeasonSummary()" title="Season summary per customer — totals by application, field, product and month">📊 Season Summary</button>
       <button class="btn-secondary" onclick="printCustomerReport()" title="Customer report — printable per-customer view with field maps">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;vertical-align:middle;margin-right:4px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
         Customer Report
@@ -843,9 +846,9 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/jszip@3.10.1/dist/jszip.min.js"></script>
 <script src="https://unpkg.com/shapefile@0.6.6/dist/shapefile.js"></script>
-<script src="geo.js?v=4.9.1"></script>
-<script src="gdu.js?v=4.9.1"></script>
-<script src="mapModal.js?v=4.9.1"></script>
-<script src="app.js?v=4.9.1"></script>
+<script src="geo.js?v=4.9.2"></script>
+<script src="gdu.js?v=4.9.2"></script>
+<script src="mapModal.js?v=4.9.2"></script>
+<script src="app.js?v=4.9.2"></script>
 </body>
 </html>

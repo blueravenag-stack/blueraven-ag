@@ -35,7 +35,7 @@ let AppParams = {
   defaultTankSize: 100,
   defaultDailyAcres: 200,
   appName: 'Blue Raven Ag',
-  version: '4.9.1',
+  version: '4.9.2',
   defaultAppFee: 14,
   currentSeason: '2027',
   defaultMarkupPct: 15,
@@ -3187,10 +3187,13 @@ function printCustomerReport() {
         const ac = parseFloat(o.TotalAcres || 0);
         totalAcres += ac;
         const fieldDbRows = oFields.map(f => DB.fields.find(x => x.FieldID === f.FieldID)).filter(Boolean);
+        const mny = orderMoney(o);
         return {
           num: idx + 1, status: o.Status, crop: o.CropType || '—', acres: ac, notes: o.Notes || '',
+          app: mny.app, chem: mny.chem, total: mny.total,
           fieldNames: oFields.map(f => f.FieldName).join(', ') || '—',
-          prods: oProds.map(p => ({ name: p.ProductName, rate: p.RatePerAcre, unit: p.Unit, total: p.TotalUnitsNeeded, by: p.SuppliedBy })),
+          prods: oProds.map(p => ({ name: p.ProductName, rate: p.RatePerAcre, unit: p.Unit, total: p.TotalUnitsNeeded, by: p.SuppliedBy,
+            perAc: (mny.billsChem && p.SuppliedBy !== 'Customer' && parseFloat(p.Acres)) ? (parseFloat(p.TotalProductCost) || 0) / parseFloat(p.Acres) : null })),
           mapFields: fieldDbRows.map(f => ({ name: f.FieldName, kml: f.PolygonKML, lat: f.CentroidLat, lng: f.CentroidLng }))
         };
       });
@@ -3207,6 +3210,8 @@ ${_LEAFLET_HEAD}
 ${_PRINT_UTILS_JS}
 var BLOCKS = ${JSON.stringify(blocks)};
 var COLORS = ${JSON.stringify(COLORS)};
+var SHOWPRICE = ${reportShowPrices() ? 'true' : 'false'};
+var RANGE_LABEL = ${JSON.stringify(label + ' (' + from + ' to ' + to + ')')};
 window.addEventListener('load', function() {
   BLOCKS.forEach(function(block, bi) {
     var container = document.getElementById('custmap_' + bi);
@@ -3235,8 +3240,12 @@ window.addEventListener('load', function() {
     try { var d = /^\\d{4}-\\d{2}-\\d{2}$/.test(s) ? new Date(s + 'T12:00:00') : new Date(s);
       return d.toLocaleDateString('en-US', { weekday:'long', month:'long', day:'numeric', year:'numeric' }); } catch(e) { return s; }
   };
-  var custSeen = {};
+  var custSeen = {}, custTot = {};
+  var M = function(n) { return '$' + (Math.round((n||0)*100)/100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
   BLOCKS.forEach(function(block, bi) {
+    var ct = custTot[block.cid] = custTot[block.cid] || { n: 0, acres: 0, app: 0, chem: 0, total: 0, days: 0 };
+    ct.days++;
+    block.rows.forEach(function(r) { ct.n++; ct.acres += r.acres; ct.app += r.app || 0; ct.chem += r.chem || 0; ct.total += r.total || 0; });
     var newCust = !custSeen[block.cid]; custSeen[block.cid] = true;
     var html = '<div class="print-wrap" style="' + (bi > 0 ? 'page-break-before:always;' : '') + '">';
     html += '<div class="print-header"><div class="print-logo">BLUE <span>RAVEN</span> AG</div>';
@@ -3257,14 +3266,15 @@ window.addEventListener('load', function() {
     html += '<div class="section"><div class="section-title">Field Map — ' + fmtD(block.date) + '</div>';
     html += '<div id="custmap_' + bi + '" class="field-map"></div></div>';
     html += '<div class="section"><div class="section-title">Fields &amp; Products</div>';
-    html += '<table class="cust-table"><thead><tr><th>#</th><th>Fields</th><th>Acres</th><th>Crop</th><th>Products</th><th>Status</th></tr></thead><tbody>';
+    html += '<table class="cust-table"><thead><tr><th>#</th><th>Fields</th><th>Acres</th><th>Crop</th><th>Products</th><th>Status</th>' + (SHOWPRICE ? '<th style="text-align:right">Application</th><th style="text-align:right">Chemical</th><th style="text-align:right">Total</th>' : '') + '</tr></thead><tbody>';
+    var dayTot = 0;
     block.rows.forEach(function(r, ri) {
       var color = COLORS[ri % COLORS.length];
       var badge = r.status === 'Completed' ? 'completed' : r.status === 'Scheduled' ? 'scheduled' : 'open';
       var prodsHtml = r.prods.length
         ? r.prods.map(function(p) {
             var qty = _fmtAmt(parseFloat(p.total||0), p.unit);
-            return '<span class="prod-chip' + (p.by === 'Customer' ? ' by-customer' : '') + '">' + p.name + ' ' + p.rate + ' ' + p.unit + '/ac (' + qty + ')</span>';
+            return '<span class="prod-chip' + (p.by === 'Customer' ? ' by-customer' : '') + '">' + p.name + ' ' + p.rate + ' ' + p.unit + '/ac (' + qty + ')' + (SHOWPRICE ? (p.by === 'Customer' ? ' · customer supplied' : (p.perAc !== null ? ' · ' + M(p.perAc) + '/ac' : '')) : '') + '</span>';
           }).join('')
         : '<span style="color:#aaa">—</span>';
       html += '<tr>';
@@ -3274,6 +3284,10 @@ window.addEventListener('load', function() {
       html += '<td>' + r.crop + '</td>';
       html += '<td>' + prodsHtml + '</td>';
       html += '<td><span class="order-card-badge badge-' + badge + '">' + r.status + '</span></td>';
+      if (SHOWPRICE) {
+        dayTot += r.total || 0;
+        html += '<td class="num" style="text-align:right;white-space:nowrap">' + M(r.app) + '</td><td class="num" style="text-align:right;white-space:nowrap">' + M(r.chem) + '</td><td class="num" style="text-align:right;white-space:nowrap"><strong>' + M(r.total) + '</strong></td>';
+      }
       html += '</tr>';
     });
     html += '</tbody></table>';
@@ -3281,7 +3295,18 @@ window.addEventListener('load', function() {
     html += '<div style="display:flex;gap:20px;padding:6px 0;border-top:1px solid #e0e0e0;margin-top:6px;font-size:11px;color:#555">';
     html += '<span><strong>' + block.rows.length + '</strong> order' + (block.rows.length !== 1 ? 's' : '') + '</span>';
     html += '<span><strong>' + block.totalAcres.toFixed(1) + ' ac</strong> total</span>';
+    if (SHOWPRICE) html += '<span><strong>' + M(dayTot) + '</strong> for this date' + (block.totalAcres ? ' · ' + M(dayTot / block.totalAcres) + '/ac' : '') + '</span>';
     html += '</div>';
+    // Customer totals after the customer's last date
+    var nextB = BLOCKS[bi + 1];
+    if (SHOWPRICE && (!nextB || nextB.cid !== block.cid) && ct.days > 1) {
+      html += '<div class="section" style="margin-top:14px"><div class="section-title">Totals · ' + block.custName + ' · ' + RANGE_LABEL + '</div>';
+      html += '<div class="summary-row">';
+      [[ct.n, 'Jobs'], [ct.acres.toFixed(1), 'Acres'], [M(ct.app), 'Application'], [M(ct.chem), 'Chemical'], [M(ct.total), 'Total'], [ct.acres ? M(ct.total / ct.acres) : '—', 'Avg per acre']].forEach(function(x) {
+        html += '<div class="summary-item"><div class="summary-val">' + x[0] + '</div><div class="summary-lbl">' + x[1] + '</div></div>';
+      });
+      html += '</div></div>';
+    }
     html += '</div>';
     body.insertAdjacentHTML('beforeend', html);
   });
@@ -3290,6 +3315,201 @@ window.addEventListener('load', function() {
 </body></html>`;
 
   showReport(html);
+}
+
+
+// ── ORDER MONEY (v4.9.2) ──────────────────────────────────────────────────────
+// Application, chemical and total for an order. Chemical counts only lines I supply,
+// and only on "+ Chemical" pricing. A saved EstimatedTotal wins (keeps special pricing).
+function orderMoney(o) {
+  const acres = orderAcres(o);
+  const lines = DB.orderProds.filter(l => l.OrderID === o.OrderID);
+  const billsChem = /chem/i.test(o.PricingType || '');
+  const chem = billsChem ? lines.filter(l => l.SuppliedBy !== 'Customer').reduce((s, l) => s + (parseFloat(l.TotalProductCost) || 0), 0) : 0;
+  const computed = (parseFloat(o.RatePerAcre) || 0) * acres + chem;
+  const stored = parseFloat(o.EstimatedTotal);
+  const total = stored > 0 ? stored : computed;
+  const app = Math.max(0, total - chem);
+  return { acres, app, chem, total, perAc: acres ? total / acres : 0, billsChem, lines };
+}
+function orderSeason(o) { return String(o.ScheduledDate || o.CompletedDate || o.OrderDate || '').slice(0, 4); }
+function seasonOptions() {
+  const yrs = [...new Set(DB.orders.map(orderSeason).filter(y => /^\d{4}$/.test(y)))].sort().reverse();
+  return yrs.length ? yrs : [String(AppParams.currentSeason || new Date().getFullYear())];
+}
+function fillReportSeason() {
+  const sel = document.getElementById('reportSeason');
+  if (!sel) return;
+  const prev = sel.value, yrs = seasonOptions();
+  sel.innerHTML = yrs.map(y => `<option value="${y}">${y} season</option>`).join('');
+  const cur = String(AppParams.currentSeason || '');
+  sel.value = yrs.includes(prev) ? prev : (yrs.includes(cur) ? cur : yrs[0]);
+}
+function reportShowPrices() {
+  const el = document.getElementById('reportPrices');
+  return el ? el.checked : true;
+}
+function onReportPricesChange() {
+  try { localStorage.setItem('br_report_prices', reportShowPrices() ? '1' : '0'); } catch (e) {}
+}
+
+// ── CUSTOMER SEASON SUMMARY (v4.9.2) ─────────────────────────────────────────
+function printSeasonSummary() {
+  fillReportSeason();
+  const season = document.getElementById('reportSeason')?.value || String(AppParams.currentSeason);
+  const customerFilter = document.getElementById('reportCustomer')?.value || '';
+  const showPrices = reportShowPrices();
+  const orders = DB.orders.filter(o => orderSeason(o) === season && (!customerFilter || o.CustomerID === customerFilter));
+  if (!orders.length) { showToast('No orders for the ' + season + ' season' + (customerFilter ? ' for this customer' : ''), 'error'); return; }
+
+  const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const $ = n => money(n);
+  const ac = n => (Math.round((n || 0) * 10) / 10).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const d = s => s ? new Date(s + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '—';
+  const monthName = s => s ? new Date(s.slice(0, 7) + '-15T12:00:00').toLocaleDateString('en-US', { month: 'long' }) : 'No date';
+  const mixName = o => {
+    const t = DB.templates.find(x => x.TemplateID === o.TemplateUsed);
+    if (t) return t.TemplateName;
+    const ps = DB.orderProds.filter(l => l.OrderID === o.OrderID).map(l => l.ProductName);
+    return ps.length ? ps.join(' + ') : 'Application only';
+  };
+  const mixShort = o => {
+    const t = DB.templates.find(x => x.TemplateID === o.TemplateUsed);
+    if (t && t.Program) return t.Program + (t.OptionNumber ? ' ' + t.OptionNumber : '');
+    const n = mixName(o); return n.length > 28 ? n.slice(0, 26) + '…' : n;
+  };
+  const date = o => o.ScheduledDate || o.CompletedDate || o.OrderDate || '';
+  const isDone = o => o.Status === 'Completed';
+  const add = (a, m) => { a.n++; a.acres += m.acres; a.app += m.app; a.chem += m.chem; a.total += m.total; return a; };
+  const zero = () => ({ n: 0, acres: 0, app: 0, chem: 0, total: 0 });
+  const moneyCells = a => showPrices ? `<td class="r">${$(a.app)}</td><td class="r">${$(a.chem)}</td><td class="r"><strong>${$(a.total)}</strong></td><td class="r">${a.acres ? $(a.total / a.acres) : '—'}</td>` : '';
+  const moneyHead = showPrices ? '<th class="r">Application</th><th class="r">Chemical</th><th class="r">Total</th><th class="r">$/ac</th>' : '';
+  const today = new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+
+  // group by customer
+  const byCust = {};
+  orders.forEach(o => { (byCust[o.CustomerID] = byCust[o.CustomerID] || []).push(o); });
+  const custIds = Object.keys(byCust).sort((a, b) => (byCust[a][0].CustomerName || '').localeCompare(byCust[b][0].CustomerName || ''));
+
+  let body = '';
+  // Overview page when more than one customer
+  if (custIds.length > 1) {
+    const all = zero(); let rows = '';
+    custIds.forEach(cid => {
+      const a = zero(), done = zero(), inv = zero();
+      byCust[cid].forEach(o => { const m = orderMoney(o); add(a, m); if (isDone(o)) { add(done, m); if (o.Invoiced === 'Yes') add(inv, m); } add(all, m); });
+      rows += `<tr><td><strong>${esc(byCust[cid][0].CustomerName)}</strong></td><td class="r">${a.n}</td><td class="r">${ac(a.acres)}</td>${moneyCells(a)}${showPrices ? `<td class="r">${$(done.total - inv.total)}</td>` : ''}</tr>`;
+    });
+    body += `<div class="print-wrap"><div class="print-header"><div class="print-logo">BLUE <span>RAVEN</span> AG</div><div class="print-meta"><strong>${season} Season Summary</strong>All customers · ${today}</div></div>
+      ${summaryCards(all)}
+      <div class="section"><div class="section-title">By customer</div><table class="ss-table"><thead><tr><th>Customer</th><th class="r">Jobs</th><th class="r">Acres</th>${moneyHead}${showPrices ? '<th class="r">Done, not invoiced</th>' : ''}</tr></thead>
+      <tbody>${rows}<tr class="tot"><td>Total</td><td class="r">${all.n}</td><td class="r">${ac(all.acres)}</td>${moneyCells(all)}${showPrices ? '<td></td>' : ''}</tr></tbody></table></div></div>`;
+  }
+
+  function summaryCards(a, extra) {
+    const card = (v, l) => `<div class="ss-card"><div class="ss-val">${v}</div><div class="ss-lbl">${l}</div></div>`;
+    return `<div class="ss-cards">${extra || ''}${card(a.n, 'Applications')}${card(ac(a.acres), 'Acres applied')}${showPrices ? card($(a.app), 'Application') + card($(a.chem), 'Chemical') + card($(a.total), 'Total') + card(a.acres ? $(a.total / a.acres) : '—', 'Avg per acre') : ''}</div>`;
+  }
+
+  custIds.forEach((cid, ci) => {
+    const list = byCust[cid].sort((a, b) => date(a).localeCompare(date(b)));
+    const cust = DB.customers.find(c => c.CustomerID === cid);
+    const name = cust?.Name || list[0].CustomerName;
+    const addr = cust ? [cust.Address, cust.City, cust.State, cust.Zip].filter(Boolean).join(', ') : '';
+    const tot = zero(), done = zero(), planned = zero(), inv = zero();
+    const byMix = {}, byField = {}, byMonth = {}, prods = {};
+    list.forEach(o => {
+      const m = orderMoney(o);
+      add(tot, m); add(isDone(o) ? done : planned, m); if (isDone(o) && o.Invoiced === 'Yes') add(inv, m);
+      const mk = mixName(o);
+      byMix[mk] = byMix[mk] || Object.assign(zero(), { crop: o.CropType || '', first: date(o), last: date(o) });
+      add(byMix[mk], m); if (date(o) && date(o) < byMix[mk].first) byMix[mk].first = date(o); if (date(o) > byMix[mk].last) byMix[mk].last = date(o);
+      const mo = (date(o) || '').slice(0, 7) || 'zz';
+      byMonth[mo] = byMonth[mo] || zero(); add(byMonth[mo], m);
+      // split the order across its fields by field acres
+      const ofs = DB.orderFields.filter(f => f.OrderID === o.OrderID);
+      const fAcSum = ofs.reduce((s, f) => s + (parseFloat(f.Acres) || 0), 0);
+      (ofs.length ? ofs : [{ FieldID: 'none-' + o.OrderID, FieldName: '(no field)', Acres: m.acres }]).forEach(f => {
+        const share = fAcSum ? (parseFloat(f.Acres) || 0) / fAcSum : 1 / Math.max(1, ofs.length);
+        const k = f.FieldID || f.FieldName;
+        const rec = DB.fields.find(x => x.FieldID === f.FieldID);
+        byField[k] = byField[k] || { name: f.FieldName || rec?.FieldName || '—', acres: parseFloat(rec?.Acres || f.Acres) || 0, crops: new Set(), passes: [], total: 0, app: 0, chem: 0 };
+        byField[k].crops.add(o.CropType || '');
+        byField[k].passes.push(mixShort(o) + ' (' + d(date(o)) + ')');
+        byField[k].total += m.total * share; byField[k].app += m.app * share; byField[k].chem += m.chem * share;
+      });
+      m.lines.forEach(l => {
+        const fam = unitFamily(l.Unit);
+        const k = l.ProductName + '|' + (l.SuppliedBy === 'Customer' ? 'Customer' : 'Me');
+        prods[k] = prods[k] || { name: l.ProductName, by: l.SuppliedBy === 'Customer' ? 'Customer' : 'Blue Raven', fam, qty: 0, unit: l.Unit, cost: 0, acres: 0 };
+        const q = parseFloat(l.TotalUnitsNeeded) || 0;
+        prods[k].qty += fam === 'liquid' ? convertAmount(q, l.Unit, 'fl oz') : fam === 'dry' ? convertAmount(q, l.Unit, 'lb') : q;
+        if (fam !== 'other') prods[k].unit = fam === 'liquid' ? 'fl oz' : 'lb';
+        if (m.billsChem && l.SuppliedBy !== 'Customer') prods[k].cost += parseFloat(l.TotalProductCost) || 0;
+        prods[k].acres += parseFloat(l.Acres) || m.acres;
+      });
+    });
+    const fieldAcres = Object.values(byField).reduce((s, f) => s + f.acres, 0);
+    const extraCards = `<div class="ss-card"><div class="ss-val">${Object.keys(byField).length}</div><div class="ss-lbl">Fields · ${ac(fieldAcres)} ac</div></div>`;
+
+    let h = `<div class="print-wrap" style="${ci > 0 || custIds.length > 1 ? 'page-break-before:always;' : ''}">
+      <div class="print-header"><div class="print-logo">BLUE <span>RAVEN</span> AG</div><div class="print-meta"><strong>${season} Season Summary</strong>${esc(name)} · ${today}</div></div>
+      <div class="section"><div style="font-size:18px;font-weight:700">${esc(name)}</div>${addr ? `<div style="color:#555">${esc(addr)}</div>` : ''}${cust?.Phone ? `<div style="color:#555">${esc(cust.Phone)}</div>` : ''}</div>
+      ${summaryCards(tot, extraCards)}
+      <div class="ss-status">${done.n ? `<span><strong>${done.n}</strong> completed${showPrices ? ' · ' + $(done.total) : ''}</span>` : ''}${planned.n ? `<span><strong>${planned.n}</strong> planned / open${showPrices ? ' · ' + $(planned.total) : ''}</span>` : ''}${showPrices && done.n ? `<span>Invoiced ${$(inv.total)} · not yet invoiced ${$(done.total - inv.total)}</span>` : ''}</div>`;
+
+    // By application (mix)
+    const mixRows = Object.entries(byMix).sort((a, b) => (a[1].first || '').localeCompare(b[1].first || ''));
+    h += `<div class="section"><div class="section-title">By application</div><table class="ss-table"><thead><tr><th>Mix</th><th>Crop</th><th>When</th><th class="r">Jobs</th><th class="r">Acres</th>${moneyHead}</tr></thead><tbody>
+      ${mixRows.map(([k, a]) => `<tr><td>${esc(k)}</td><td>${esc(a.crop)}</td><td>${a.first ? d(a.first) + (a.last !== a.first ? ' – ' + d(a.last) : '') : '—'}</td><td class="r">${a.n}</td><td class="r">${ac(a.acres)}</td>${moneyCells(a)}</tr>`).join('')}
+      <tr class="tot"><td>Total</td><td></td><td></td><td class="r">${tot.n}</td><td class="r">${ac(tot.acres)}</td>${moneyCells(tot)}</tr></tbody></table></div>`;
+
+    // By field
+    const fRows = Object.values(byField).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    h += `<div class="section"><div class="section-title">By field</div><table class="ss-table"><thead><tr><th>Field</th><th>Crop</th><th class="r">Acres</th><th>Applications</th>${showPrices ? '<th class="r">Total</th><th class="r">$/field ac</th>' : ''}</tr></thead><tbody>
+      ${fRows.map(f => `<tr><td><strong>${esc(f.name)}</strong></td><td>${esc([...f.crops].filter(Boolean).join(', '))}</td><td class="r">${ac(f.acres)}</td><td class="small">${f.passes.map(esc).join('<br>')}</td>${showPrices ? `<td class="r">${$(f.total)}</td><td class="r">${f.acres ? $(f.total / f.acres) : '—'}</td>` : ''}</tr>`).join('')}
+      </tbody></table></div>`;
+
+    // Products
+    const pRows = Object.values(prods).sort((a, b) => a.by.localeCompare(b.by) || a.name.localeCompare(b.name));
+    if (pRows.length) {
+      const qty = p => p.fam === 'liquid' ? (p.qty >= 128 ? (p.qty / 128).toFixed(1) + ' gal' : p.qty.toFixed(1) + ' fl oz') : p.fam === 'dry' ? p.qty.toFixed(1) + ' lb' : p.qty.toFixed(1) + ' ' + p.unit;
+      h += `<div class="section"><div class="section-title">Products for the season</div><table class="ss-table"><thead><tr><th>Product</th><th>Supplied by</th><th class="r">Acres</th><th class="r">Total amount</th>${showPrices ? '<th class="r">Charged</th>' : ''}</tr></thead><tbody>
+        ${pRows.map(p => `<tr><td>${esc(p.name)}</td><td>${p.by}</td><td class="r">${ac(p.acres)}</td><td class="r">${qty(p)}</td>${showPrices ? `<td class="r">${p.cost ? $(p.cost) : '—'}</td>` : ''}</tr>`).join('')}
+        ${showPrices ? `<tr class="tot"><td>Total</td><td></td><td></td><td></td><td class="r">${$(pRows.reduce((s, p) => s + p.cost, 0))}</td></tr>` : ''}</tbody></table></div>`;
+    }
+
+    // By month
+    const mRows = Object.entries(byMonth).sort((a, b) => a[0].localeCompare(b[0]));
+    if (mRows.length > 1) h += `<div class="section"><div class="section-title">By month</div><table class="ss-table"><thead><tr><th>Month</th><th class="r">Jobs</th><th class="r">Acres</th>${moneyHead}</tr></thead><tbody>
+      ${mRows.map(([k, a]) => `<tr><td>${k === 'zz' ? 'No date' : monthName(k)}</td><td class="r">${a.n}</td><td class="r">${ac(a.acres)}</td>${moneyCells(a)}</tr>`).join('')}</tbody></table></div>`;
+
+    // Job list
+    h += `<div class="section" style="page-break-before:always"><div class="section-title">All jobs · ${esc(name)} · ${season}</div><table class="ss-table"><thead><tr><th>Date</th><th>Field</th><th>Mix</th><th class="r">Acres</th>${showPrices ? '<th class="r">Application</th><th class="r">Chemical</th><th class="r">Total</th>' : ''}<th>Status</th></tr></thead><tbody>
+      ${list.map(o => { const m = orderMoney(o); return `<tr><td>${d(date(o))}</td><td>${esc(DB.orderFields.filter(f => f.OrderID === o.OrderID).map(f => f.FieldName).join(', ') || '—')}</td><td class="small">${esc(mixName(o))}</td><td class="r">${ac(m.acres)}</td>${showPrices ? `<td class="r">${$(m.app)}</td><td class="r">${$(m.chem)}</td><td class="r">${$(m.total)}</td>` : ''}<td class="small">${esc(o.Status)}${isDone(o) ? (o.Invoiced === 'Yes' ? ' · invoiced' : ' · not invoiced') : ''}</td></tr>`; }).join('')}
+      <tr class="tot"><td>Total</td><td></td><td></td><td class="r">${ac(tot.acres)}</td>${showPrices ? `<td class="r">${$(tot.app)}</td><td class="r">${$(tot.chem)}</td><td class="r">${$(tot.total)}</td>` : ''}<td></td></tr></tbody></table>
+      ${showPrices ? '<div class="ss-note">Planned and open jobs are estimates at current pricing. Chemical is charged only on products Blue Raven supplies.</div>' : ''}</div></div>`;
+    body += h;
+  });
+
+  const css = `<style>
+    .ss-cards { display:flex; flex-wrap:wrap; gap:8px; margin:6px 0 10px; }
+    .ss-card { border:1px solid #dde2ea; border-radius:6px; padding:6px 10px; min-width:105px; }
+    .ss-val { font-size:16px; font-weight:700; color:#1a2332; }
+    .ss-lbl { font-size:10px; color:#888; }
+    .ss-status { display:flex; flex-wrap:wrap; gap:16px; font-size:11px; color:#555; margin-bottom:12px; }
+    .ss-table { width:100%; border-collapse:collapse; font-size:11px; }
+    .ss-table th { text-align:left; padding:4px 6px; background:#1a2332; color:#fff; font-size:10px; font-weight:500; }
+    .ss-table td { padding:4px 6px; border-bottom:1px solid #eee; vertical-align:top; }
+    .ss-table tr:nth-child(even) td { background:#f9fafb; }
+    .ss-table .r { text-align:right; white-space:nowrap; font-family:'DM Mono', monospace; }
+    .ss-table th.r { font-family:inherit; }
+    .ss-table .small { font-size:10px; color:#444; }
+    .ss-table tr.tot td { font-weight:700; border-top:2px solid #1a2332; background:#fff; }
+    .ss-note { font-size:10px; color:#777; margin-top:8px; }
+    @media print { .ss-table tr { page-break-inside:avoid; } }
+  </style>`;
+  showReport(`<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Blue Raven Ag — ${season} Season Summary</title>${_PRINT_CSS}${css}</head><body>${body}</body></html>`);
 }
 
 // ── PILOT DAY SHEET ───────────────────────────────────────────────────────────
@@ -4120,6 +4340,9 @@ function getReportDateRange() {
 }
 
 function renderReports() {
+  fillReportSeason();
+  const rp = document.getElementById('reportPrices');
+  if (rp && !rp.dataset.init) { rp.dataset.init = '1'; try { rp.checked = localStorage.getItem('br_report_prices') !== '0'; } catch (e) {} }
   const { from, to, label } = getReportDateRange();
   const pilotFilter    = document.getElementById('reportPilot')?.value    || '';
   const statusFilter   = document.getElementById('reportStatus')?.value   || '';
@@ -4742,7 +4965,7 @@ async function saveOrder() {
     const totalUnits = rate * billableAcres;
     const costUnits  = toBaseUnits(rate, unit, prod.Unit) * billableAcres;
     const lineCost   = costUnits * cost;
-    chemCost += lineCost;
+    if ((suppFld?.value || 'Me') !== 'Customer') chemCost += lineCost;
     lines.push({
       LineID: (editId ? DB.orderProds.find(l => l.OrderID === editId && l.ProductID === prodSel.value)?.LineID : null) || `OPL-${Date.now()}-${i}`,
       OrderID: orderId, ProductID: prodSel.value,

@@ -1394,3 +1394,8 @@ select { text-overflow: ellipsis; }
 #reportOverlay .rep-print { background: #0414e6; border-color: #0414e6; }
 #reportOverlay iframe { flex: 1; width: 100%; border: 0; background: #fff; }
 body.report-open { overflow: hidden; }
+
+/* v4.9.2 report actions */
+.report-actions { display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center; justify-content:flex-end; margin:0 0 1rem; }
+.report-actions .form-input { max-width: 150px; }
+@media (max-width:640px) { .report-actions { justify-content:stretch; } .report-actions .btn-secondary { flex:1 1 45%; } }
